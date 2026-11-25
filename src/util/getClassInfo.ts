@@ -143,7 +143,7 @@ export default function getClassInfo(
         token.contextualKeyword === ContextualKeyword._accessor &&
         !token.isType
       ) {
-        if (!isDeclareOrAbstract) {
+        if (!disableESTransforms && !isDeclareOrAbstract) {
           const ranges = rangesToRemove ??= [];
           ranges[ranges.length] = {start: tokens.currentIndex(), end: tokens.currentIndex() + 1};
         }
