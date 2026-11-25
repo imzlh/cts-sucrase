@@ -365,46 +365,18 @@ export default class TokenProcessor {
 
   private appendLineBreaks(start: number, end: number): void {
     const code = this.code;
-    const carriageReturnIndex = code.indexOf("\r", start);
-    if (carriageReturnIndex === -1 || carriageReturnIndex >= end) {
-      this.appendLineFeedsOnly(start, end);
-      return;
-    }
-    let i = nextLineBreakIndex(code, start, end);
-    while (i !== -1) {
-      const newlineStart = i;
+    let index = start;
+    while (index < end) {
+      const character = code.charCodeAt(index);
+      if (character !== 10 && character !== 13) {
+        index++;
+        continue;
+      }
+      const newlineStart = index;
       do {
-        i++;
-      } while (i < end && (code.charCodeAt(i) === 10 || code.charCodeAt(i) === 13));
-      this.appendResultCode(code.slice(newlineStart, i));
-      i = nextLineBreakIndex(code, i, end);
+        index++;
+      } while (index < end && (code.charCodeAt(index) === 10 || code.charCodeAt(index) === 13));
+      this.appendResultCode(code.slice(newlineStart, index));
     }
   }
-
-  private appendLineFeedsOnly(start: number, end: number): void {
-    const code = this.code;
-    let lineFeedCount = 0;
-    let i = code.indexOf("\n", start);
-    while (i !== -1 && i < end) {
-      lineFeedCount++;
-      i = code.indexOf("\n", i + 1);
-    }
-    if (lineFeedCount > 0) {
-      this.appendResultCode("\n".repeat(lineFeedCount));
-    }
-  }
-}
-
-function nextLineBreakIndex(code: string, start: number, end: number): number {
-  const lineFeedIndex = code.indexOf("\n", start);
-  const carriageReturnIndex = code.indexOf("\r", start);
-  let index: number;
-  if (lineFeedIndex === -1) {
-    index = carriageReturnIndex;
-  } else if (carriageReturnIndex === -1) {
-    index = lineFeedIndex;
-  } else {
-    index = lineFeedIndex < carriageReturnIndex ? lineFeedIndex : carriageReturnIndex;
-  }
-  return index !== -1 && index < end ? index : -1;
 }
