@@ -407,15 +407,70 @@ test('import elision ignores locally shadowed imported names', () => {
   assert.ok(code.includes('const Foo = 1'), code);
 });
 
-test('type export groups emit placeholders only for local exports', () => {
-  const {transform} = publicEntry.api;
-  const local = transform('export type { User, Admin };', {transforms: ['typescript']});
-  assert.ok(local.code.includes('export const User = undefined;'), local.code);
-  assert.ok(local.code.includes('export const Admin = undefined;'), local.code);
-  const reExport = transform('export type { User, Admin } from "./types";', {transforms: ['typescript']});
-  assert.ok(!reExport.code.includes('User'), reExport.code);
-  assert.ok(!reExport.code.includes('Admin'), reExport.code);
-  assert.ok(!reExport.code.includes('undefined'), reExport.code);
+test('type-only export placeholders preserve local bindings without redeclarations', async () => {
+  const cases = [
+    {
+      source: 'export interface D { a: number }\nexport interface D { b: string }\nexport const v = 1;\n',
+      names: ['D'],
+      absent: ['interface'],
+    },
+    {
+      source: 'export type A = 1;\nexport interface B { x: 1 }\n',
+      names: ['A', 'B'],
+    },
+    {
+      source: 'export interface PeerCertificate { subject: string }\n',
+      names: ['PeerCertificate'],
+    },
+    {
+      source: 'export type OnlyAType = { x: number };\n',
+      names: ['OnlyAType'],
+    },
+    {
+      source: 'export interface M { a: number }\nexport const M = 1;\n',
+      names: [],
+      retained: ['export const M = 1'],
+    },
+    {
+      source: 'export type { R } from "./other";\nexport const v = 1;\n',
+      names: [],
+    },
+    {
+      source: 'interface L { x: number }\nexport { type L };\nexport const v = 1;\n',
+      names: [],
+    },
+    {
+      source: 'export const a = 1;\nexport function f() {}\nexport class C {}\n',
+      names: [],
+    },
+    {
+      source: 'interface Internal { x: number }\nexport const v = 1;\n',
+      names: [],
+    },
+    {
+      source: 'export type { User, Admin };',
+      names: ['User', 'Admin'],
+    },
+    {
+      source: 'export type { User, Admin } from "./types";',
+      names: [],
+      absent: ['User', 'Admin', 'undefined'],
+    },
+  ];
+  for (const {source, names, retained = [], absent = []} of cases) {
+    const outputs = [
+      narrow.api.transformCnoCode(source, 'exports.ts', true, false, 'h', 'Fragment'),
+      publicEntry.api.transformCnoCode(source, 'exports.ts', true, false, 'h', 'Fragment'),
+      publicEntry.api.transform(source, {transforms: ['typescript']}).code,
+    ];
+    for (const code of outputs) {
+      const placeholders = [...code.matchAll(/export const (\w+) = undefined;/g)].map(match => match[1]);
+      assert.deepEqual(placeholders, names, code);
+      for (const text of retained) assert.ok(code.includes(text), code);
+      for (const text of absent) assert.ok(!code.includes(text), code);
+      await import(`data:text/javascript,${encodeURIComponent(code)}`);
+    }
+  }
 });
 
 test('disabled ES transforms retain native class fields and remove declared accessors', () => {
