@@ -1,12 +1,8 @@
 import {eat, finishToken, lookaheadTypeAndKeyword, match, nextTokenStart} from "../tokenizer/index";
 import type {ContextualKeyword} from "../tokenizer/keywords";
 import {formatTokenType, type TokenType, TokenType as tt} from "../tokenizer/types";
+import {charCodes} from "../util/charcodes";
 import {input, state} from "./base";
-
-const LINE_FEED = "\n";
-const CARRIAGE_RETURN = "\r";
-const LINE_SEPARATOR = "\u2028";
-const PARAGRAPH_SEPARATOR = "\u2029";
 
 // ## Parser utilities
 
@@ -48,14 +44,18 @@ export function hasFollowingLineBreak(): boolean {
 }
 
 function hasLineBreakBetween(start: number, end: number): boolean {
-  let index = input.indexOf(LINE_FEED, start);
-  if (index !== -1 && index < end) return true;
-  index = input.indexOf(CARRIAGE_RETURN, start);
-  if (index !== -1 && index < end) return true;
-  index = input.indexOf(LINE_SEPARATOR, start);
-  if (index !== -1 && index < end) return true;
-  index = input.indexOf(PARAGRAPH_SEPARATOR, start);
-  return index !== -1 && index < end;
+  for (let index = start; index < end; index++) {
+    const code = input.charCodeAt(index);
+    if (
+      code === charCodes.lineFeed ||
+      code === charCodes.carriageReturn ||
+      code === charCodes.lineSeparator ||
+      code === charCodes.paragraphSeparator
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function isLineTerminator(): boolean {
