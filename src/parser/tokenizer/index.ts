@@ -236,6 +236,11 @@ export function lookaheadType(): TokenType {
   const inDisallowConditionalTypesContext = state.inDisallowConditionalTypesContext;
   const tokensLength = state.tokens.length;
   const scopesLength = state.scopes.length;
+  const decoratedClassesLength = state.decoratedClasses.length;
+  const classesLength = state.classes.length;
+  const expressionOwnersLength = state.expressionOwners.length;
+  const awaitYieldDecoratorCandidatesLength = state.awaitYieldDecoratorCandidates.length;
+  const moduleSyntaxTokensLength = state.moduleSyntaxTokens.length;
   const pos = state.pos;
   const type = state.type;
   const contextualKeyword = state.contextualKeyword;
@@ -252,6 +257,11 @@ export function lookaheadType(): TokenType {
     inDisallowConditionalTypesContext,
     tokensLength,
     scopesLength,
+    decoratedClassesLength,
+    classesLength,
+    expressionOwnersLength,
+    awaitYieldDecoratorCandidatesLength,
+    moduleSyntaxTokensLength,
     pos,
     type,
     contextualKeyword,
@@ -280,6 +290,11 @@ export function lookaheadTypeAndKeyword(): TypeAndKeyword {
   const inDisallowConditionalTypesContext = state.inDisallowConditionalTypesContext;
   const tokensLength = state.tokens.length;
   const scopesLength = state.scopes.length;
+  const decoratedClassesLength = state.decoratedClasses.length;
+  const classesLength = state.classes.length;
+  const expressionOwnersLength = state.expressionOwners.length;
+  const awaitYieldDecoratorCandidatesLength = state.awaitYieldDecoratorCandidates.length;
+  const moduleSyntaxTokensLength = state.moduleSyntaxTokens.length;
   const pos = state.pos;
   const type = state.type;
   const contextualKeyword = state.contextualKeyword;
@@ -297,6 +312,11 @@ export function lookaheadTypeAndKeyword(): TypeAndKeyword {
     inDisallowConditionalTypesContext,
     tokensLength,
     scopesLength,
+    decoratedClassesLength,
+    classesLength,
+    expressionOwnersLength,
+    awaitYieldDecoratorCandidatesLength,
+    moduleSyntaxTokensLength,
     pos,
     type,
     contextualKeyword,
@@ -315,6 +335,11 @@ function restoreLookaheadState(
   inDisallowConditionalTypesContext: boolean,
   tokensLength: number,
   scopesLength: number,
+  decoratedClassesLength: number,
+  classesLength: number,
+  expressionOwnersLength: number,
+  awaitYieldDecoratorCandidatesLength: number,
+  moduleSyntaxTokensLength: number,
   pos: number,
   type: TokenType,
   contextualKeyword: ContextualKeyword,
@@ -329,7 +354,13 @@ function restoreLookaheadState(
   state.inDisallowConditionalTypesContext = inDisallowConditionalTypesContext;
   state.tokens.length = tokensLength;
   state.scopes.length = scopesLength;
-  state.truncateDecoratedClasses(tokensLength);
+  state.restoreMetadata(
+    decoratedClassesLength,
+    classesLength,
+    expressionOwnersLength,
+    awaitYieldDecoratorCandidatesLength,
+    moduleSyntaxTokensLength,
+  );
   state.pos = pos;
   state.type = type;
   state.contextualKeyword = contextualKeyword;

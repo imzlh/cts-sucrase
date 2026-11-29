@@ -141,11 +141,13 @@ export default class State {
     this.inDisallowConditionalTypesContext = snapshot.inDisallowConditionalTypesContext;
     this.tokens.length = snapshot.tokensLength;
     this.scopes.length = snapshot.scopesLength;
-    this.decoratedClasses.length = snapshot.decoratedClassesLength;
-    this.classes.length = snapshot.classesLength;
-    this.expressionOwners.length = snapshot.expressionOwnersLength;
-    this.awaitYieldDecoratorCandidates.length = snapshot.awaitYieldDecoratorCandidatesLength;
-    this.moduleSyntaxTokens.length = snapshot.moduleSyntaxTokensLength;
+    this.restoreMetadata(
+      snapshot.decoratedClassesLength,
+      snapshot.classesLength,
+      snapshot.expressionOwnersLength,
+      snapshot.awaitYieldDecoratorCandidatesLength,
+      snapshot.moduleSyntaxTokensLength,
+    );
     this.pos = snapshot.pos;
     this.type = snapshot.type;
     this.contextualKeyword = snapshot.contextualKeyword;
@@ -160,25 +162,17 @@ export default class State {
     this.error = snapshot.error;
   }
 
-  truncateDecoratedClasses(tokensLength: number): void {
-    while (
-      this.decoratedClasses.length > 0 &&
-      this.decoratedClasses[this.decoratedClasses.length - 1].endToken > tokensLength
-    ) {
-      this.decoratedClasses.pop();
-    }
-    while (this.classes.length > 0 && this.classes[this.classes.length - 1].endToken > tokensLength) {
-      this.classes.pop();
-    }
-    this.expressionOwners = this.expressionOwners.filter((owner) => owner.statementEndToken <= tokensLength);
-    while (
-      this.awaitYieldDecoratorCandidates.length > 0 &&
-      this.awaitYieldDecoratorCandidates[this.awaitYieldDecoratorCandidates.length - 1].tokenIndex >= tokensLength
-    ) {
-      this.awaitYieldDecoratorCandidates.pop();
-    }
-    while (this.moduleSyntaxTokens.length > 0 && this.moduleSyntaxTokens[this.moduleSyntaxTokens.length - 1] >= tokensLength) {
-      this.moduleSyntaxTokens.pop();
-    }
+  restoreMetadata(
+    decoratedClassesLength: number,
+    classesLength: number,
+    expressionOwnersLength: number,
+    awaitYieldDecoratorCandidatesLength: number,
+    moduleSyntaxTokensLength: number,
+  ): void {
+    this.decoratedClasses.length = decoratedClassesLength;
+    this.classes.length = classesLength;
+    this.expressionOwners.length = expressionOwnersLength;
+    this.awaitYieldDecoratorCandidates.length = awaitYieldDecoratorCandidatesLength;
+    this.moduleSyntaxTokens.length = moduleSyntaxTokensLength;
   }
 }

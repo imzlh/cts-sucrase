@@ -82,6 +82,11 @@ function tsNextTokenCanFollowModifier(): boolean {
   const inDisallowConditionalTypesContext = state.inDisallowConditionalTypesContext;
   const tokensLength = state.tokens.length;
   const scopesLength = state.scopes.length;
+  const decoratedClassesLength = state.decoratedClasses.length;
+  const classesLength = state.classes.length;
+  const expressionOwnersLength = state.expressionOwners.length;
+  const awaitYieldDecoratorCandidatesLength = state.awaitYieldDecoratorCandidates.length;
+  const moduleSyntaxTokensLength = state.moduleSyntaxTokens.length;
   const pos = state.pos;
   const type = state.type;
   const contextualKeyword = state.contextualKeyword;
@@ -108,7 +113,13 @@ function tsNextTokenCanFollowModifier(): boolean {
     state.noAnonFunctionType = noAnonFunctionType;
     state.inDisallowConditionalTypesContext = inDisallowConditionalTypesContext;
     state.tokens.length = tokensLength;
-    state.truncateDecoratedClasses(tokensLength);
+    state.restoreMetadata(
+      decoratedClassesLength,
+      classesLength,
+      expressionOwnersLength,
+      awaitYieldDecoratorCandidatesLength,
+      moduleSyntaxTokensLength,
+    );
     state.scopes.length = scopesLength;
     state.pos = pos;
     state.type = type;
@@ -346,6 +357,11 @@ function tsIsUnambiguouslyIndexSignature(): boolean {
   const inDisallowConditionalTypesContext = state.inDisallowConditionalTypesContext;
   const tokensLength = state.tokens.length;
   const scopesLength = state.scopes.length;
+  const decoratedClassesLength = state.decoratedClasses.length;
+  const classesLength = state.classes.length;
+  const expressionOwnersLength = state.expressionOwners.length;
+  const awaitYieldDecoratorCandidatesLength = state.awaitYieldDecoratorCandidates.length;
+  const moduleSyntaxTokensLength = state.moduleSyntaxTokens.length;
   const pos = state.pos;
   const type = state.type;
   const contextualKeyword = state.contextualKeyword;
@@ -360,7 +376,13 @@ function tsIsUnambiguouslyIndexSignature(): boolean {
   state.noAnonFunctionType = noAnonFunctionType;
   state.inDisallowConditionalTypesContext = inDisallowConditionalTypesContext;
   state.tokens.length = tokensLength;
-  state.truncateDecoratedClasses(tokensLength);
+  state.restoreMetadata(
+    decoratedClassesLength,
+    classesLength,
+    expressionOwnersLength,
+    awaitYieldDecoratorCandidatesLength,
+    moduleSyntaxTokensLength,
+  );
   state.scopes.length = scopesLength;
   state.pos = pos;
   state.type = type;
@@ -454,6 +476,11 @@ function tsLookaheadIsStartOfMappedType(): boolean {
   const inDisallowConditionalTypesContext = state.inDisallowConditionalTypesContext;
   const tokensLength = state.tokens.length;
   const scopesLength = state.scopes.length;
+  const decoratedClassesLength = state.decoratedClasses.length;
+  const classesLength = state.classes.length;
+  const expressionOwnersLength = state.expressionOwners.length;
+  const awaitYieldDecoratorCandidatesLength = state.awaitYieldDecoratorCandidates.length;
+  const moduleSyntaxTokensLength = state.moduleSyntaxTokens.length;
   const pos = state.pos;
   const type = state.type;
   const contextualKeyword = state.contextualKeyword;
@@ -467,7 +494,13 @@ function tsLookaheadIsStartOfMappedType(): boolean {
   state.noAnonFunctionType = noAnonFunctionType;
   state.inDisallowConditionalTypesContext = inDisallowConditionalTypesContext;
   state.tokens.length = tokensLength;
-  state.truncateDecoratedClasses(tokensLength);
+  state.restoreMetadata(
+    decoratedClassesLength,
+    classesLength,
+    expressionOwnersLength,
+    awaitYieldDecoratorCandidatesLength,
+    moduleSyntaxTokensLength,
+  );
   state.scopes.length = scopesLength;
   state.pos = pos;
   state.type = type;
@@ -681,6 +714,11 @@ function tsParseInferType(): void {
     const inDisallowConditionalTypesContext = state.inDisallowConditionalTypesContext;
     const tokensLength = state.tokens.length;
     const scopesLength = state.scopes.length;
+    const decoratedClassesLength = state.decoratedClasses.length;
+    const classesLength = state.classes.length;
+    const expressionOwnersLength = state.expressionOwners.length;
+    const awaitYieldDecoratorCandidatesLength = state.awaitYieldDecoratorCandidates.length;
+    const moduleSyntaxTokensLength = state.moduleSyntaxTokens.length;
     const pos = state.pos;
     const type = state.type;
     const contextualKeyword = state.contextualKeyword;
@@ -699,7 +737,13 @@ function tsParseInferType(): void {
       state.noAnonFunctionType = noAnonFunctionType;
       state.inDisallowConditionalTypesContext = inDisallowConditionalTypesContext;
       state.tokens.length = tokensLength;
-      state.truncateDecoratedClasses(tokensLength);
+      state.restoreMetadata(
+        decoratedClassesLength,
+        classesLength,
+        expressionOwnersLength,
+        awaitYieldDecoratorCandidatesLength,
+        moduleSyntaxTokensLength,
+      );
       state.scopes.length = scopesLength;
       state.pos = pos;
       state.type = type;
@@ -787,6 +831,11 @@ function tsLookaheadIsUnambiguouslyStartOfFunctionType(): boolean {
   const inDisallowConditionalTypesContext = state.inDisallowConditionalTypesContext;
   const tokensLength = state.tokens.length;
   const scopesLength = state.scopes.length;
+  const decoratedClassesLength = state.decoratedClasses.length;
+  const classesLength = state.classes.length;
+  const expressionOwnersLength = state.expressionOwners.length;
+  const awaitYieldDecoratorCandidatesLength = state.awaitYieldDecoratorCandidates.length;
+  const moduleSyntaxTokensLength = state.moduleSyntaxTokens.length;
   const pos = state.pos;
   const type = state.type;
   const contextualKeyword = state.contextualKeyword;
@@ -800,7 +849,13 @@ function tsLookaheadIsUnambiguouslyStartOfFunctionType(): boolean {
   state.noAnonFunctionType = noAnonFunctionType;
   state.inDisallowConditionalTypesContext = inDisallowConditionalTypesContext;
   state.tokens.length = tokensLength;
-  state.truncateDecoratedClasses(tokensLength);
+  state.restoreMetadata(
+    decoratedClassesLength,
+    classesLength,
+    expressionOwnersLength,
+    awaitYieldDecoratorCandidatesLength,
+    moduleSyntaxTokensLength,
+  );
   state.scopes.length = scopesLength;
   state.pos = pos;
   state.type = type;
@@ -879,6 +934,11 @@ function tsParseTypePredicateOrAssertsPrefix(): boolean {
   const inDisallowConditionalTypesContext = state.inDisallowConditionalTypesContext;
   const tokensLength = state.tokens.length;
   const scopesLength = state.scopes.length;
+  const decoratedClassesLength = state.decoratedClasses.length;
+  const classesLength = state.classes.length;
+  const expressionOwnersLength = state.expressionOwners.length;
+  const awaitYieldDecoratorCandidatesLength = state.awaitYieldDecoratorCandidates.length;
+  const moduleSyntaxTokensLength = state.moduleSyntaxTokens.length;
   const pos = state.pos;
   const type = state.type;
   const contextualKeyword = state.contextualKeyword;
@@ -909,7 +969,13 @@ function tsParseTypePredicateOrAssertsPrefix(): boolean {
       state.noAnonFunctionType = noAnonFunctionType;
       state.inDisallowConditionalTypesContext = inDisallowConditionalTypesContext;
       state.tokens.length = tokensLength;
-      state.truncateDecoratedClasses(tokensLength);
+      state.restoreMetadata(
+        decoratedClassesLength,
+        classesLength,
+        expressionOwnersLength,
+        awaitYieldDecoratorCandidatesLength,
+        moduleSyntaxTokensLength,
+      );
       state.scopes.length = scopesLength;
       state.pos = pos;
       state.type = type;
@@ -934,7 +1000,13 @@ function tsParseTypePredicateOrAssertsPrefix(): boolean {
       state.noAnonFunctionType = noAnonFunctionType;
       state.inDisallowConditionalTypesContext = inDisallowConditionalTypesContext;
       state.tokens.length = tokensLength;
-      state.truncateDecoratedClasses(tokensLength);
+      state.restoreMetadata(
+        decoratedClassesLength,
+        classesLength,
+        expressionOwnersLength,
+        awaitYieldDecoratorCandidatesLength,
+        moduleSyntaxTokensLength,
+      );
       state.scopes.length = scopesLength;
       state.pos = pos;
       state.type = type;
@@ -1354,6 +1426,11 @@ function tsTryParseGenericAsyncArrowFunction(): boolean {
   const inDisallowConditionalTypesContext = state.inDisallowConditionalTypesContext;
   const tokensLength = state.tokens.length;
   const scopesLength = state.scopes.length;
+  const decoratedClassesLength = state.decoratedClasses.length;
+  const classesLength = state.classes.length;
+  const expressionOwnersLength = state.expressionOwners.length;
+  const awaitYieldDecoratorCandidatesLength = state.awaitYieldDecoratorCandidates.length;
+  const moduleSyntaxTokensLength = state.moduleSyntaxTokens.length;
   const pos = state.pos;
   const type = state.type;
   const contextualKeyword = state.contextualKeyword;
@@ -1373,7 +1450,13 @@ function tsTryParseGenericAsyncArrowFunction(): boolean {
     state.noAnonFunctionType = noAnonFunctionType;
     state.inDisallowConditionalTypesContext = inDisallowConditionalTypesContext;
     state.tokens.length = tokensLength;
-    state.truncateDecoratedClasses(tokensLength);
+    state.restoreMetadata(
+      decoratedClassesLength,
+      classesLength,
+      expressionOwnersLength,
+      awaitYieldDecoratorCandidatesLength,
+      moduleSyntaxTokensLength,
+    );
     state.scopes.length = scopesLength;
     state.pos = pos;
     state.type = type;
@@ -1502,6 +1585,11 @@ export function tsParseSubscript(
     const inDisallowConditionalTypesContext = state.inDisallowConditionalTypesContext;
     const tokensLength = state.tokens.length;
     const scopesLength = state.scopes.length;
+    const decoratedClassesLength = state.decoratedClasses.length;
+    const classesLength = state.classes.length;
+    const expressionOwnersLength = state.expressionOwners.length;
+    const awaitYieldDecoratorCandidatesLength = state.awaitYieldDecoratorCandidates.length;
+    const moduleSyntaxTokensLength = state.moduleSyntaxTokens.length;
     const pos = state.pos;
     const type = state.type;
     const contextualKeyword = state.contextualKeyword;
@@ -1548,7 +1636,13 @@ export function tsParseSubscript(
       state.noAnonFunctionType = noAnonFunctionType;
       state.inDisallowConditionalTypesContext = inDisallowConditionalTypesContext;
       state.tokens.length = tokensLength;
-      state.truncateDecoratedClasses(tokensLength);
+      state.restoreMetadata(
+        decoratedClassesLength,
+        classesLength,
+        expressionOwnersLength,
+        awaitYieldDecoratorCandidatesLength,
+        moduleSyntaxTokensLength,
+      );
       state.scopes.length = scopesLength;
       state.pos = pos;
       state.type = type;
@@ -1867,6 +1961,11 @@ export function tsParseMaybeAssignWithJSX(noIn: boolean, isWithinParens: boolean
   const inDisallowConditionalTypesContext = state.inDisallowConditionalTypesContext;
   const tokensLength = state.tokens.length;
   const scopesLength = state.scopes.length;
+  const decoratedClassesLength = state.decoratedClasses.length;
+  const classesLength = state.classes.length;
+  const expressionOwnersLength = state.expressionOwners.length;
+  const awaitYieldDecoratorCandidatesLength = state.awaitYieldDecoratorCandidates.length;
+  const moduleSyntaxTokensLength = state.moduleSyntaxTokens.length;
   const pos = state.pos;
   const type = state.type;
   const contextualKeyword = state.contextualKeyword;
@@ -1881,7 +1980,13 @@ export function tsParseMaybeAssignWithJSX(noIn: boolean, isWithinParens: boolean
     state.noAnonFunctionType = noAnonFunctionType;
     state.inDisallowConditionalTypesContext = inDisallowConditionalTypesContext;
     state.tokens.length = tokensLength;
-    state.truncateDecoratedClasses(tokensLength);
+    state.restoreMetadata(
+      decoratedClassesLength,
+      classesLength,
+      expressionOwnersLength,
+      awaitYieldDecoratorCandidatesLength,
+      moduleSyntaxTokensLength,
+    );
     state.scopes.length = scopesLength;
     state.pos = pos;
     state.type = type;
@@ -1917,6 +2022,11 @@ export function tsParseMaybeAssignWithoutJSX(noIn: boolean, isWithinParens: bool
   const inDisallowConditionalTypesContext = state.inDisallowConditionalTypesContext;
   const tokensLength = state.tokens.length;
   const scopesLength = state.scopes.length;
+  const decoratedClassesLength = state.decoratedClasses.length;
+  const classesLength = state.classes.length;
+  const expressionOwnersLength = state.expressionOwners.length;
+  const awaitYieldDecoratorCandidatesLength = state.awaitYieldDecoratorCandidates.length;
+  const moduleSyntaxTokensLength = state.moduleSyntaxTokens.length;
   const pos = state.pos;
   const type = state.type;
   const contextualKeyword = state.contextualKeyword;
@@ -1936,7 +2046,13 @@ export function tsParseMaybeAssignWithoutJSX(noIn: boolean, isWithinParens: bool
     state.noAnonFunctionType = noAnonFunctionType;
     state.inDisallowConditionalTypesContext = inDisallowConditionalTypesContext;
     state.tokens.length = tokensLength;
-    state.truncateDecoratedClasses(tokensLength);
+    state.restoreMetadata(
+      decoratedClassesLength,
+      classesLength,
+      expressionOwnersLength,
+      awaitYieldDecoratorCandidatesLength,
+      moduleSyntaxTokensLength,
+    );
     state.scopes.length = scopesLength;
     state.pos = pos;
     state.type = type;
@@ -1965,6 +2081,11 @@ export function tsParseArrow(): boolean {
     const inDisallowConditionalTypesContext = state.inDisallowConditionalTypesContext;
     const tokensLength = state.tokens.length;
     const scopesLength = state.scopes.length;
+    const decoratedClassesLength = state.decoratedClasses.length;
+    const classesLength = state.classes.length;
+    const expressionOwnersLength = state.expressionOwners.length;
+    const awaitYieldDecoratorCandidatesLength = state.awaitYieldDecoratorCandidates.length;
+    const moduleSyntaxTokensLength = state.moduleSyntaxTokens.length;
     const pos = state.pos;
     const type = state.type;
     const contextualKeyword = state.contextualKeyword;
@@ -1983,7 +2104,13 @@ export function tsParseArrow(): boolean {
       state.noAnonFunctionType = noAnonFunctionType;
       state.inDisallowConditionalTypesContext = inDisallowConditionalTypesContext;
       state.tokens.length = tokensLength;
-      state.truncateDecoratedClasses(tokensLength);
+      state.restoreMetadata(
+        decoratedClassesLength,
+        classesLength,
+        expressionOwnersLength,
+        awaitYieldDecoratorCandidatesLength,
+        moduleSyntaxTokensLength,
+      );
       state.scopes.length = scopesLength;
       state.pos = pos;
       state.type = type;

@@ -309,6 +309,11 @@ function parseStatementContent(
         const savedInDisallowConditionalTypesContext = state.inDisallowConditionalTypesContext;
         const savedTokensLength = state.tokens.length;
         const savedScopesLength = state.scopes.length;
+        const savedDecoratedClassesLength = state.decoratedClasses.length;
+        const savedClassesLength = state.classes.length;
+        const savedExpressionOwnersLength = state.expressionOwners.length;
+        const savedAwaitYieldDecoratorCandidatesLength = state.awaitYieldDecoratorCandidates.length;
+        const savedModuleSyntaxTokensLength = state.moduleSyntaxTokens.length;
         const savedPos = state.pos;
         const savedType = state.type;
         const savedContextualKeyword = state.contextualKeyword;
@@ -329,6 +334,11 @@ function parseStatementContent(
             savedInDisallowConditionalTypesContext,
             savedTokensLength,
             savedScopesLength,
+            savedDecoratedClassesLength,
+            savedClassesLength,
+            savedExpressionOwnersLength,
+            savedAwaitYieldDecoratorCandidatesLength,
+            savedModuleSyntaxTokensLength,
             savedPos,
             savedType,
             savedContextualKeyword,
@@ -429,6 +439,11 @@ function startsAwaitUsing(): boolean {
   const savedInDisallowConditionalTypesContext = state.inDisallowConditionalTypesContext;
   const savedTokensLength = state.tokens.length;
   const savedScopesLength = state.scopes.length;
+  const savedDecoratedClassesLength = state.decoratedClasses.length;
+  const savedClassesLength = state.classes.length;
+  const savedExpressionOwnersLength = state.expressionOwners.length;
+  const savedAwaitYieldDecoratorCandidatesLength = state.awaitYieldDecoratorCandidates.length;
+  const savedModuleSyntaxTokensLength = state.moduleSyntaxTokens.length;
   const savedPos = state.pos;
   const savedType = state.type;
   const savedContextualKeyword = state.contextualKeyword;
@@ -446,6 +461,11 @@ function startsAwaitUsing(): boolean {
       savedInDisallowConditionalTypesContext,
       savedTokensLength,
       savedScopesLength,
+      savedDecoratedClassesLength,
+      savedClassesLength,
+      savedExpressionOwnersLength,
+      savedAwaitYieldDecoratorCandidatesLength,
+      savedModuleSyntaxTokensLength,
       savedPos,
       savedType,
       savedContextualKeyword,
@@ -466,6 +486,11 @@ function startsAwaitUsing(): boolean {
       savedInDisallowConditionalTypesContext,
       savedTokensLength,
       savedScopesLength,
+      savedDecoratedClassesLength,
+      savedClassesLength,
+      savedExpressionOwnersLength,
+      savedAwaitYieldDecoratorCandidatesLength,
+      savedModuleSyntaxTokensLength,
       savedPos,
       savedType,
       savedContextualKeyword,
@@ -483,6 +508,11 @@ function startsAwaitUsing(): boolean {
     savedInDisallowConditionalTypesContext,
     savedTokensLength,
     savedScopesLength,
+    savedDecoratedClassesLength,
+    savedClassesLength,
+    savedExpressionOwnersLength,
+    savedAwaitYieldDecoratorCandidatesLength,
+    savedModuleSyntaxTokensLength,
     savedPos,
     savedType,
     savedContextualKeyword,
@@ -2124,6 +2154,11 @@ function isImportReflection(): boolean {
   const savedInDisallowConditionalTypesContext = state.inDisallowConditionalTypesContext;
   const savedTokensLength = state.tokens.length;
   const savedScopesLength = state.scopes.length;
+  const savedDecoratedClassesLength = state.decoratedClasses.length;
+  const savedClassesLength = state.classes.length;
+  const savedExpressionOwnersLength = state.expressionOwners.length;
+  const savedAwaitYieldDecoratorCandidatesLength = state.awaitYieldDecoratorCandidates.length;
+  const savedModuleSyntaxTokensLength = state.moduleSyntaxTokens.length;
   const savedPos = state.pos;
   const savedType = state.type;
   const savedContextualKeyword = state.contextualKeyword;
@@ -2141,6 +2176,11 @@ function isImportReflection(): boolean {
         savedInDisallowConditionalTypesContext,
         savedTokensLength,
         savedScopesLength,
+        savedDecoratedClassesLength,
+        savedClassesLength,
+        savedExpressionOwnersLength,
+        savedAwaitYieldDecoratorCandidatesLength,
+        savedModuleSyntaxTokensLength,
         savedPos,
         savedType,
         savedContextualKeyword,
@@ -2158,6 +2198,11 @@ function isImportReflection(): boolean {
         savedInDisallowConditionalTypesContext,
         savedTokensLength,
         savedScopesLength,
+        savedDecoratedClassesLength,
+        savedClassesLength,
+        savedExpressionOwnersLength,
+        savedAwaitYieldDecoratorCandidatesLength,
+        savedModuleSyntaxTokensLength,
         savedPos,
         savedType,
         savedContextualKeyword,
@@ -2176,6 +2221,11 @@ function isImportReflection(): boolean {
       savedInDisallowConditionalTypesContext,
       savedTokensLength,
       savedScopesLength,
+      savedDecoratedClassesLength,
+      savedClassesLength,
+      savedExpressionOwnersLength,
+      savedAwaitYieldDecoratorCandidatesLength,
+      savedModuleSyntaxTokensLength,
       savedPos,
       savedType,
       savedContextualKeyword,
@@ -2193,6 +2243,11 @@ function isImportReflection(): boolean {
       savedInDisallowConditionalTypesContext,
       savedTokensLength,
       savedScopesLength,
+      savedDecoratedClassesLength,
+      savedClassesLength,
+      savedExpressionOwnersLength,
+      savedAwaitYieldDecoratorCandidatesLength,
+      savedModuleSyntaxTokensLength,
       savedPos,
       savedType,
       savedContextualKeyword,

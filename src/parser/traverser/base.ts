@@ -46,6 +46,11 @@ export function restoreParserState(
   inDisallowConditionalTypesContext: boolean,
   tokensLength: number,
   scopesLength: number,
+  decoratedClassesLength: number,
+  classesLength: number,
+  expressionOwnersLength: number,
+  awaitYieldDecoratorCandidatesLength: number,
+  moduleSyntaxTokensLength: number,
   pos: number,
   type: TokenType,
   contextualKeyword: ContextualKeyword,
@@ -60,7 +65,13 @@ export function restoreParserState(
   state.inDisallowConditionalTypesContext = inDisallowConditionalTypesContext;
   state.tokens.length = tokensLength;
   state.scopes.length = scopesLength;
-  state.truncateDecoratedClasses(tokensLength);
+  state.restoreMetadata(
+    decoratedClassesLength,
+    classesLength,
+    expressionOwnersLength,
+    awaitYieldDecoratorCandidatesLength,
+    moduleSyntaxTokensLength,
+  );
   state.pos = pos;
   state.type = type;
   state.contextualKeyword = contextualKeyword;

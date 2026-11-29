@@ -4,15 +4,23 @@ import {build} from "esbuild";
 import {fileURLToPath} from "node:url";
 
 const {outputFiles} = await build({
-  entryPoints: [fileURLToPath(new URL("../src/parser/index.ts", import.meta.url))],
+  stdin: {
+    contents: `export {parse} from "./parser/index";
+      export {initParser, state} from "./parser/traverser/base";
+      export {parseFile} from "./parser/traverser/index";
+      export {default as State} from "./parser/tokenizer/state";`,
+    resolveDir: fileURLToPath(new URL("../src", import.meta.url)),
+    loader: "ts",
+  },
   bundle: true,
   format: "esm",
   platform: "node",
   write: false,
 });
-const {parse} = await import(
+const parser = await import(
   `data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString("base64")}`,
 );
+const {parse, initParser, parseFile, State} = parser;
 
 function inspect(source, typescript = true, flow = false, jsx = false) {
   const file = parse(source, jsx, typescript, flow);
@@ -118,6 +126,119 @@ for (const [language, typescript, flow, source, expectedBody, expectedNames] of 
     assert.equal(file.decoratedClasses.length, 0);
   });
 }
+
+for (const [language, typescript, flow, prefix] of [
+  ["JavaScript", false, false, ""],
+  ["TypeScript", true, false, "<T>"],
+  ["Flow", false, true, "<T>"],
+]) {
+  test(`${language} speculative arrows retain nested decorated owners exactly once`, () => {
+    const source = `const before = @d class Before {};
+      const make = ${prefix}(value = class Default {
+        field = @d class Nested {};
+        method() { return @d class Returned {}; }
+      }) => @d class Result {};
+      const after = @d class After {};`;
+    const {file, owners, text} = inspect(source, typescript, flow);
+    const className = info => text(info.nameToken, info.nameToken + 1);
+    assert.deepEqual(file.classes.map(className),
+      ["Before", "Default", "Nested", "Returned", "Result", "After"]);
+    assert.deepEqual(file.decoratedClasses.map(className),
+      ["Before", "Nested", "Returned", "Result", "After"]);
+    for (const info of file.decoratedClasses) {
+      assert.equal(file.classes.find(candidate => candidate.classToken === info.classToken), info);
+    }
+    assert.deepEqual(owners.map(owner => [owner.kind, owner.expression]), [
+      ["variable-initializer", "@d class Before {}"],
+      ["class-field", "@d class Nested {}"],
+      ["return", "@d class Returned {}"],
+      ["arrow-body", "@d class Result {}"],
+      ["variable-initializer", source.slice(source.indexOf(prefix + "(value"), source.indexOf(";\n      const after"))],
+      ["variable-initializer", "@d class After {}"],
+    ]);
+  });
+}
+
+test("nested snapshots restore metadata identity and retained owners beyond the token boundary", () => {
+  const state = new State();
+  state.tokens.length = 4;
+  const retainedClass = {classToken: 0, endToken: 4};
+  const retainedOwners = [
+    {kind: "switch-case", startToken: 1, endToken: 4, statementStartToken: 0, statementEndToken: 5},
+    {kind: "return", startToken: 1, endToken: 2, statementStartToken: 0, statementEndToken: 2},
+  ];
+  const retainedCandidate = {
+    tokenIndex: 1, isAwait: true, awaitContext: true, yieldContext: false, functionDepth: 1,
+  };
+  state.decoratedClasses.push(retainedClass);
+  state.classes.push(retainedClass);
+  state.expressionOwners.push(...retainedOwners);
+  state.awaitYieldDecoratorCandidates.push(retainedCandidate);
+  state.moduleSyntaxTokens.push(1);
+  const metadata = [
+    "decoratedClasses", "classes", "expressionOwners", "awaitYieldDecoratorCandidates", "moduleSyntaxTokens",
+  ];
+  const arrays = metadata.map(field => state[field]);
+  const original = arrays.map(array => [...array]);
+  const outer = state.snapshot();
+  const branchClass = {classToken: 4, endToken: 8};
+  const branchOwner = {
+    kind: "class-field", startToken: 5, endToken: 7, statementStartToken: 4, statementEndToken: 8,
+  };
+  const branchCandidate = {...retainedCandidate, tokenIndex: 5};
+  state.tokens.length = 8;
+  state.decoratedClasses.push(branchClass);
+  state.classes.push(branchClass);
+  state.expressionOwners.push(branchOwner);
+  state.awaitYieldDecoratorCandidates.push(branchCandidate);
+  state.moduleSyntaxTokens.push(5);
+  const inner = state.snapshot();
+  const innerValues = metadata.map(field => [...state[field]]);
+  for (const field of metadata) state[field].push(state[field][0]);
+  state.tokens.length = 12;
+  state.error = new SyntaxError("speculative branch failed");
+  state.restoreFromSnapshot(inner);
+  assert.equal(state.error, null);
+  assert.equal(state.tokens.length, 8);
+  for (const [index, field] of metadata.entries()) {
+    assert.equal(state[field], arrays[index]);
+    assert.deepEqual(state[field], innerValues[index]);
+  }
+  state.restoreFromSnapshot(outer);
+  assert.equal(state.tokens.length, 4);
+  for (const [index, field] of metadata.entries()) {
+    assert.equal(state[field], arrays[index]);
+    assert.deepEqual(state[field], original[index]);
+  }
+});
+
+test("ordinary TypeScript lookahead performs bounded metadata work without scanning retained owners", () => {
+  const count = 4000;
+  const source = Array.from({length: count}, (_, index) => `const value${index} = ${index};`).join("\n");
+  initParser(source, false, true, false);
+  const state = parser.state;
+  let retainedReads = 0;
+  const owners = new Proxy(state.expressionOwners, {
+    get(target, key, receiver) {
+      if (typeof key === "string" && /^(0|[1-9][0-9]*)$/.test(key)) retainedReads++;
+      return Reflect.get(target, key, receiver);
+    },
+  });
+  state.expressionOwners = owners;
+  const restoreMetadata = state.restoreMetadata;
+  let restores = 0;
+  state.restoreMetadata = function (...lengths) {
+    restores++;
+    return restoreMetadata.apply(this, lengths);
+  };
+  const file = parseFile();
+  assert.equal(state.error, null);
+  assert.equal(state.expressionOwners, owners);
+  assert.equal(file.expressionOwners, owners);
+  assert.equal(owners.length, count);
+  assert.ok(restores >= count && restores <= count * 4, `metadata restores: ${restores}`);
+  assert.ok(retainedReads <= count * 4, `retained owner reads: ${retainedReads}`);
+});
 
 test("all-classes metadata preserves ordinary containers and reuses decorated records", () => {
   const source = `class Outer {

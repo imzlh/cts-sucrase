@@ -423,6 +423,11 @@ export function baseParseSubscript(
       const savedInDisallowConditionalTypesContext = state.inDisallowConditionalTypesContext;
       const savedTokensLength = state.tokens.length;
       const savedScopesLength = state.scopes.length;
+      const savedDecoratedClassesLength = state.decoratedClasses.length;
+      const savedClassesLength = state.classes.length;
+      const savedExpressionOwnersLength = state.expressionOwners.length;
+      const savedAwaitYieldDecoratorCandidatesLength = state.awaitYieldDecoratorCandidates.length;
+      const savedModuleSyntaxTokensLength = state.moduleSyntaxTokens.length;
       const savedPos = state.pos;
       const savedType = state.type;
       const savedContextualKeyword = state.contextualKeyword;
@@ -449,6 +454,11 @@ export function baseParseSubscript(
           savedInDisallowConditionalTypesContext,
           savedTokensLength,
           savedScopesLength,
+          savedDecoratedClassesLength,
+          savedClassesLength,
+          savedExpressionOwnersLength,
+          savedAwaitYieldDecoratorCandidatesLength,
+          savedModuleSyntaxTokensLength,
           savedPos,
           savedType,
           savedContextualKeyword,
@@ -732,6 +742,11 @@ function parseParenAndDistinguishExpression(canBeArrow: boolean): boolean {
   const savedInDisallowConditionalTypesContext = state.inDisallowConditionalTypesContext;
   const savedTokensLength = state.tokens.length;
   const savedScopesLength = state.scopes.length;
+  const savedDecoratedClassesLength = state.decoratedClasses.length;
+  const savedClassesLength = state.classes.length;
+  const savedExpressionOwnersLength = state.expressionOwners.length;
+  const savedAwaitYieldDecoratorCandidatesLength = state.awaitYieldDecoratorCandidates.length;
+  const savedModuleSyntaxTokensLength = state.moduleSyntaxTokens.length;
   const savedPos = state.pos;
   const savedType = state.type;
   const savedContextualKeyword = state.contextualKeyword;
@@ -778,6 +793,11 @@ function parseParenAndDistinguishExpression(canBeArrow: boolean): boolean {
         savedInDisallowConditionalTypesContext,
         savedTokensLength,
         savedScopesLength,
+        savedDecoratedClassesLength,
+        savedClassesLength,
+        savedExpressionOwnersLength,
+        savedAwaitYieldDecoratorCandidatesLength,
+        savedModuleSyntaxTokensLength,
         savedPos,
         savedType,
         savedContextualKeyword,
@@ -803,6 +823,11 @@ function parseParenAndDistinguishExpression(canBeArrow: boolean): boolean {
           savedInDisallowConditionalTypesContext,
           savedTokensLength,
           savedScopesLength,
+          savedDecoratedClassesLength,
+          savedClassesLength,
+          savedExpressionOwnersLength,
+          savedAwaitYieldDecoratorCandidatesLength,
+          savedModuleSyntaxTokensLength,
           savedPos,
           savedType,
           savedContextualKeyword,
