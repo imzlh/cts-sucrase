@@ -284,6 +284,41 @@ test('ordinary computed-field containers retain native anonymous names and stati
   }
 });
 
+test('ordinary class transforms do not rescan parser class metadata', async () => {
+  const {outputFiles} = await build({
+    stdin: {
+      contents: `export {getSucraseContext} from "./context";
+        export {default as RootTransformer} from "./transformers/RootTransformer";`,
+      resolveDir: sourceDir,
+      loader: 'ts',
+    },
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    write: false,
+  });
+  const {getSucraseContext, RootTransformer} = await import(
+    `data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString('base64')}`,
+  );
+  const count = 2000;
+  const source = Array.from({length: count}, (_, index) =>
+    `class C${index} {field: number = ${index}; method() {return this.field;}}`).join('\n');
+  const flags = {isJSXEnabled: false, isTypeScriptEnabled: true, isFlowEnabled: false};
+  const options = {transforms: ['typescript'], disableESTransforms: true};
+  const context = getSucraseContext(source, options, flags);
+  let classReads = 0;
+  context.classes = new Proxy(context.classes, {
+    get(target, key, receiver) {
+      if (typeof key === 'string' && /^(0|[1-9][0-9]*)$/.test(key)) classReads++;
+      return Reflect.get(target, key, receiver);
+    },
+  });
+  const result = new RootTransformer(context, flags, options).transform();
+  assert.equal(classReads, 0);
+  assert.doesNotMatch(result.code, /: number/);
+  assert.equal(new Function(`${result.code}\nreturn new C${count - 1}().method();`)(), count - 1);
+});
+
 test('computed inferred class names override static name methods before user initialization', () => {
   const source = `
     function identity(value) {return value;}

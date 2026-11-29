@@ -42,6 +42,11 @@ interface DecoratorFieldNameCapture {
   site: string;
 }
 
+interface DecoratorFieldNameClass {
+  classInfo: DecoratedClass;
+  fields: Map<number, DecoratorFieldNameCapture>;
+}
+
 export default class RootTransformer {
   private jsxTransformer: JSXTransformer | null = null;
   private reactDisplayNameTransformer: ReactDisplayNameTransformer | null = null;
@@ -64,7 +69,7 @@ export default class RootTransformer {
   private decoratorNameCaptureEnds = new Map<number, string>();
   private classes: Array<DecoratedClass>;
   private scopes: Array<Scope>;
-  private ordinaryDecoratorFieldNames = new Map<number, Array<DecoratorFieldNameCapture>>();
+  private ordinaryDecoratorFieldNames = new Map<number, DecoratorFieldNameClass>();
 
   constructor(
     sucraseContext: SucraseContext,
@@ -98,10 +103,15 @@ export default class RootTransformer {
           const element = outer.elements.find((member) =>
             member.keyStartToken === name.startToken && member.keyEndToken === name.endToken);
           if (element === undefined || this.decoratorLoweringPlans.byClassToken.has(outer.classToken)) continue;
-          const fields = this.ordinaryDecoratorFieldNames.get(outer.classToken) ?? [];
-          if (!fields.some((field) => field.element === element)) {
-            fields.push({element, index: fields.length, site: this.nameManager.claimFreeName("_decoratorFieldName")});
-            this.ordinaryDecoratorFieldNames.set(outer.classToken, fields);
+          let fieldNames = this.ordinaryDecoratorFieldNames.get(outer.classToken);
+          if (fieldNames === undefined) {
+            fieldNames = {classInfo: outer, fields: new Map()};
+            this.ordinaryDecoratorFieldNames.set(outer.classToken, fieldNames);
+          }
+          if (!fieldNames.fields.has(element.startToken)) {
+            fieldNames.fields.set(element.startToken, {
+              element, index: fieldNames.fields.size, site: this.nameManager.claimFreeName("_decoratorFieldName"),
+            });
           }
           if (outer.nameToken === null) namedClasses.add(outer);
           break;
@@ -298,11 +308,7 @@ export default class RootTransformer {
       return;
     }
     const classInfo = getClassInfo(this, this.tokens, this.nameManager, true);
-    const classRecord = this.classes.find((info) => info.classToken === this.tokens.currentIndex());
     const fieldNames = this.ordinaryDecoratorFieldNames.get(this.tokens.currentIndex());
-    const namePlan = classRecord === undefined
-      ? null
-      : getDecoratorClassNamePlan(this.tokens.code, this.tokens.tokens, classRecord);
     const needsCommaExpression =
       (classInfo.headerInfo.isExpression || !classInfo.headerInfo.className) &&
       classInfo.staticInitializerNames.length + classInfo.instanceInitializerNames.length > 0;
@@ -333,16 +339,18 @@ export default class RootTransformer {
     let classPrefix = "";
     if (fieldNames !== undefined) {
       classPrefix = `static{${this.decoratorHelper("_registerDecoratorClass")}(this);`;
-      if (needsInternalName && classRecord !== undefined) {
+      if (needsInternalName) {
+        const classRecord = fieldNames.classInfo;
+        const namePlan = getDecoratorClassNamePlan(this.tokens.code, this.tokens.tokens, classRecord);
         const nameCode = this.decoratorFieldNameCodes.get(classRecord.classToken) ??
           this.decoratorNameCodes.get(classRecord.classToken) ??
-          (namePlan?.kind === "static" ? namePlan.nameCode : '""');
-        const forceComputedName = namePlan?.kind === "computed";
+          (namePlan.kind === "static" ? namePlan.nameCode : '""');
+        const forceComputedName = namePlan.kind === "computed";
         classPrefix += `${this.decoratorHelper("_setAnonymousDecoratorClassName")}(this,${nameCode},${forceComputedName});`;
       }
       classPrefix += "}";
     }
-    this.processClassBody(classInfo, className, classPrefix, fieldNames);
+    this.processClassBody(classInfo, className, classPrefix, fieldNames?.fields);
 
     if (needsCommaExpression) {
       let staticInitializerCode = "";
@@ -548,7 +556,7 @@ export default class RootTransformer {
     classInfo: ClassInfo,
     className: string | null,
     classPrefix = "",
-    fieldNames: Array<DecoratorFieldNameCapture> = [],
+    fieldNames?: Map<number, DecoratorFieldNameCapture>,
   ): void {
     const {
       headerInfo,
@@ -591,7 +599,7 @@ export default class RootTransformer {
 
     while (tokenList[this.tokens.currentIndex()].type !== tt.braceR ||
            tokenList[this.tokens.currentIndex()].contextId !== classContextId) {
-      const fieldName = fieldNames.find((field) => field.element.startToken === this.tokens.currentIndex());
+      const fieldName = fieldNames?.get(this.tokens.currentIndex());
       if (fieldName !== undefined) {
         const {element, index, site} = fieldName;
         const keyStart = element.keyExpressionStartToken!;

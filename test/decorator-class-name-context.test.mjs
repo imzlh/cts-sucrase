@@ -4,15 +4,22 @@ import {build} from "esbuild";
 import {fileURLToPath} from "node:url";
 
 const {outputFiles} = await build({
-  entryPoints: [fileURLToPath(new URL("../src/parser/index.ts", import.meta.url))],
+  stdin: {
+    contents: `export {parse} from "./parser/index";
+      export {initParser, state} from "./parser/traverser/base";
+      export {parseFile} from "./parser/traverser/index";`,
+    resolveDir: fileURLToPath(new URL("../src", import.meta.url)),
+    loader: "ts",
+  },
   bundle: true,
   format: "esm",
   platform: "node",
   write: false,
 });
-const {parse} = await import(
+const parser = await import(
   `data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString("base64")}`
 );
+const {parse, initParser, parseFile} = parser;
 
 function nameContexts(source) {
   const file = parse(source, false, true, false);
@@ -108,4 +115,56 @@ test("does not infer names through value operators or nonidentifier assignment t
     assert.deepEqual(nameContexts(source), [null], source);
   }
   assert.deepEqual(nameContexts("export default ((@d class {} as unknown)!);"), [{kind: "default"}]);
+});
+
+test("retains anonymous names around nested and trailing type-only classes", () => {
+  for (const value of [
+    "(@d class {child = class {};})",
+    "(@d class {} as {[class {}]: unknown})",
+    "(<{[class {}]: unknown}>@d class {})",
+    "((@d class {} satisfies {[class {}]: unknown})!)",
+  ]) {
+    assert.deepEqual(nameContexts(`const Subject = ${value};`),
+      [{kind: "identifier", name: "Subject"}], value);
+  }
+  for (const value of [
+    "[class {}, @d class {}]",
+    "(class {}, @d class {})",
+    "class Named {child = @d class {};}",
+  ]) {
+    const contexts = nameContexts(`const Subject = ${value};`);
+    assert.deepEqual(contexts, value.startsWith("class Named")
+      ? [{kind: "property", key: "child", isClassField: true}]
+      : [null], value);
+  }
+});
+
+test("class-name inference does not rescan completed classes or expression prefixes", () => {
+  const count = 2000;
+  for (const source of [
+    Array.from({length: count}, (_, index) => `class C${index} {} const value${index} = ${index};`).join("\n"),
+    `const values = [${Array.from({length: count}, () => "class {}").join(",")}];`,
+  ]) {
+    initParser(source, false, true, false);
+    const state = parser.state;
+    let classReads = 0;
+    let tokenReads = 0;
+    state.classes = new Proxy(state.classes, {
+      get(target, key, receiver) {
+        if (typeof key === "string" && /^(0|[1-9][0-9]*)$/.test(key)) classReads++;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    state.tokens = new Proxy(state.tokens, {
+      get(target, key, receiver) {
+        if (typeof key === "string" && /^(0|[1-9][0-9]*)$/.test(key)) tokenReads++;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    const file = parseFile();
+    assert.equal(state.error, null);
+    assert.equal(file.classes.length, count);
+    assert.ok(classReads <= count * 12, `class record reads: ${classReads}`);
+    assert.ok(tokenReads <= count * 200, `token reads: ${tokenReads}`);
+  }
 });
