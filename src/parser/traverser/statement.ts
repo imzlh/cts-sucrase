@@ -1,5 +1,14 @@
 /* eslint max-len: 0 */
 
+import {getIdentifierName, getStringValue} from "../../util/getLiteralName";
+import {
+  createDecoratorRecord,
+  type DecoratedClass,
+  type DecoratedElement,
+  type DecoratedElementKind,
+  type DecoratorRecord,
+} from "../decorators";
+import type {ExpressionOwner} from "../expressionOwners";
 import {File} from "../index";
 import {
   flowAfterParseClassSuper,
@@ -62,7 +71,11 @@ import {
   isTypeScriptEnabled,
   restoreParserState,
   state,
+  withAwaitYieldContext,
+  withFunctionContext,
+  withFunctionParametersContext,
 } from "./base";
+import {recordDecoratorClassName} from "./decoratorName";
 import {
   parseCallExpressionArguments,
   parseExprAtom,
@@ -75,6 +88,7 @@ import {
   parseObj,
   parseParenExpression,
   parsePropertyName,
+  parseTemplate,
 } from "./expression";
 import {
   parseBindingAtom,
@@ -102,7 +116,17 @@ export function parseTopLevel(): File {
   if (state.scopeDepth !== 0) {
     throw new Error(`Invalid scope depth at end of file: ${state.scopeDepth}`);
   }
-  return new File(state.tokens, state.scopes);
+  const invalidAwaitYieldDecorator = state.awaitYieldDecoratorCandidates[0];
+  if (invalidAwaitYieldDecorator) {
+    unexpected("Expression expected", state.tokens[invalidAwaitYieldDecorator.tokenIndex].start);
+  }
+  return new File(
+    state.tokens,
+    state.scopes,
+    state.decoratedClasses.slice().sort((left, right) => left.classToken - right.classToken),
+    state.classes.slice().sort((left, right) => left.classToken - right.classToken),
+    state.expressionOwners,
+  );
 }
 
 // Parse a single statement.
@@ -112,19 +136,86 @@ export function parseTopLevel(): File {
 // `if (foo) /blah/.exec(foo)`, where looking at the previous token
 // does not help.
 
-export function parseStatement(declaration: boolean): void {
+export function parseStatement(
+  declaration: boolean,
+  isExported: boolean = false,
+  isDefaultExport: boolean = false,
+  decorators: Array<DecoratorRecord> = [],
+  exportToken: number | null = null,
+  statementStartToken: number | null = null,
+): void {
+  if (match(tt.at)) {
+    decorators = decorators.concat(parseDecorators());
+  }
+  if (
+    decorators.length > 0 &&
+    state.type !== tt._class &&
+    state.type !== tt._export &&
+    !isDecoratedAbstractClassStart() &&
+    !isDecoratedDeclareClassStart()
+  ) {
+    unexpected();
+    return;
+  }
   if (isFlowEnabled) {
     if (flowTryParseStatement()) {
       return;
     }
   }
-  if (match(tt.at)) {
-    parseDecorators();
-  }
-  parseStatementContent(declaration);
+  parseStatementContent(
+    declaration,
+    decorators,
+    isExported,
+    isDefaultExport,
+    statementStartToken ?? exportToken ?? decorators[0]?.startToken ?? null,
+    exportToken,
+  );
 }
 
-function parseStatementContent(declaration: boolean): void {
+function isDecoratedAbstractClassStart(): boolean {
+  return isTypeScriptEnabled && match(tt.name) &&
+    state.contextualKeyword === ContextualKeyword._abstract && lookaheadType() === tt._class;
+}
+
+function parseStatementContent(
+  declaration: boolean,
+  decorators: Array<DecoratorRecord> = [],
+  isExported: boolean = false,
+  isDefaultExport: boolean = false,
+  statementStartToken: number | null = null,
+  exportToken: number | null = null,
+): void {
+  if (decorators.length > 0 && isDecoratedAbstractClassStart()) {
+    state.type = tt._abstract;
+    next();
+    parseClass(true, false, decorators, isExported, isDefaultExport, statementStartToken, exportToken);
+    return;
+  }
+  if (decorators.length > 0 && isDecoratedDeclareClassStart()) {
+    const classModifierStartToken = state.tokens.length;
+    state.type = tt._declare;
+    next();
+    if (isDecoratedAbstractClassStart()) {
+      state.type = tt._abstract;
+      next();
+    }
+    if (!match(tt._class)) {
+      unexpected();
+      return;
+    }
+    parseClass(
+      true,
+      false,
+      decorators,
+      isExported,
+      isDefaultExport,
+      statementStartToken,
+      exportToken,
+      null,
+      classModifierStartToken,
+    );
+    return;
+  }
   if (isTypeScriptEnabled) {
     if (tsTryParseStatementContent()) {
       return;
@@ -159,7 +250,7 @@ function parseStatementContent(declaration: boolean): void {
 
     case tt._class:
       if (!declaration) unexpected();
-      parseClass(true);
+      parseClass(true, false, decorators, isExported, isDefaultExport, statementStartToken, exportToken);
       return;
 
     case tt._if:
@@ -183,7 +274,7 @@ function parseStatementContent(declaration: boolean): void {
       if (!declaration) unexpected(); // NOTE: falls through to _var
 
     case tt._var:
-      parseVarStatement(starttype !== tt._var);
+      parseVarStatement(starttype !== tt._var, !declaration);
       return;
 
     case tt._while:
@@ -205,7 +296,7 @@ function parseStatementContent(declaration: boolean): void {
       if (starttype === tt._import) {
         parseImport();
       } else {
-        parseExport();
+        parseExport(decorators, state.tokens.length - 1, statementStartToken);
       }
       return;
     }
@@ -229,7 +320,7 @@ function parseStatementContent(declaration: boolean): void {
         next();
         if (match(tt._function) && !canInsertSemicolon()) {
           expect(tt._function);
-          parseFunction(functionStart, true);
+          parseFunction(functionStart, true, false, true);
           return;
         } else {
           restoreParserState(
@@ -255,11 +346,11 @@ function parseStatementContent(declaration: boolean): void {
         // declarations.
         lookaheadType() === tt.name
       ) {
-        parseVarStatement(true);
+        parseVarStatement(true, !declaration);
         return;
       } else if (startsAwaitUsing()) {
         expectContextual(ContextualKeyword._await);
-        parseVarStatement(true);
+        parseVarStatement(true, !declaration);
         return;
       }
     default:
@@ -274,6 +365,7 @@ function parseStatementContent(declaration: boolean): void {
   // Identifier node, we switch to interpreting it as a label.
   const initialTokensLength = state.tokens.length;
   parseExpression();
+  const expressionEndToken = state.tokens.length;
   let simpleName = null;
   if (state.tokens.length === initialTokensLength + 1) {
     const token = state.tokens[state.tokens.length - 1];
@@ -283,6 +375,11 @@ function parseStatementContent(declaration: boolean): void {
   }
   if (simpleName == null) {
     semicolon();
+    state.expressionOwners.push({
+      kind: "expression-statement", startToken: initialTokensLength, endToken: expressionEndToken,
+      statementStartToken: initialTokensLength, statementEndToken: state.tokens.length,
+      isSingleStatementBody: !declaration,
+    });
     return;
   }
   if (eat(tt.colon)) {
@@ -291,6 +388,15 @@ function parseStatementContent(declaration: boolean): void {
     // This was an identifier, so we might want to handle flow/typescript-specific cases.
     parseIdentifierStatement(simpleName);
   }
+}
+
+function isDecoratedDeclareClassStart(): boolean {
+  if (!isTypeScriptEnabled || !isContextual(ContextualKeyword._declare)) {
+    return false;
+  }
+  const nextToken = lookaheadTypeAndKeyword();
+  return nextToken.type === tt._class ||
+    (nextToken.type === tt.name && nextToken.contextualKeyword === ContextualKeyword._abstract);
 }
 
 /**
@@ -389,37 +495,119 @@ function startsAwaitUsing(): boolean {
   return true;
 }
 
-export function parseDecorators(): void {
+export function parseDecorators(): Array<DecoratorRecord> {
+  const decorators: Array<DecoratorRecord> = [];
   while (match(tt.at)) {
+    const startToken = state.tokens.length;
     parseDecorator();
+    const endToken = state.tokens.length;
+    decorators.push(createDecoratorRecord(
+      startToken,
+      endToken,
+      startToken + 1,
+      endToken,
+      state.tokens,
+    ));
   }
+  return decorators;
 }
 
 function parseDecorator(): void {
   next();
-  if (eat(tt.parenL)) {
-    parseExpression();
-    expect(tt.parenR);
-  } else {
+  const startTokenIndex = state.tokens.length;
+  const isAwaitAtom = isContextual(ContextualKeyword._await);
+  const isYieldAtom = match(tt._yield);
+  if ((isAwaitAtom && state.awaitContext) || (isYieldAtom && state.yieldContext)) {
+    state.awaitYieldDecoratorCandidates.push({
+      tokenIndex: startTokenIndex,
+      isAwait: isAwaitAtom,
+      awaitContext: state.awaitContext,
+      yieldContext: state.yieldContext,
+      functionDepth: state.functionDepth,
+    });
+  }
+  const isAwaitOrYieldAtom = isAwaitAtom || isYieldAtom;
+  const isSuperAtom = match(tt._super);
+  if (isAwaitOrYieldAtom) {
+    // Decorator expressions use IdentifierName atoms here. In particular, `@await` and
+    // `@yield` are valid decorator names even though the ordinary expression parser treats
+    // them as unary expressions in their respective contexts.
     parseIdentifier();
-    while (eat(tt.dot)) {
-      parseIdentifier();
-    }
-    parseMaybeDecoratorArguments();
-  }
-}
-
-function parseMaybeDecoratorArguments(): void {
-  if (isTypeScriptEnabled) {
-    tsParseMaybeDecoratorArguments();
   } else {
-    baseParseMaybeDecoratorArguments();
+    parseExprAtom();
+  }
+  let superSuffix = false;
+  while (!state.error) {
+    if (isTypeScriptEnabled && !hasPrecedingLineBreak() && eat(tt.bang)) {
+      state.tokens[state.tokens.length - 1].type = tt.nonNullAssertion;
+      continue;
+    }
+    if (eat(tt.dot)) {
+      state.tokens[state.tokens.length - 1].subscriptStartIndex = startTokenIndex;
+      parseIdentifier();
+      superSuffix = true;
+      continue;
+    }
+    if (eat(tt.questionDot)) {
+      if (isSuperAtom) {
+        unexpected("'super' must be followed by an argument list or member access.");
+        break;
+      }
+      state.tokens[startTokenIndex].isOptionalChainStart = true;
+      state.tokens[state.tokens.length - 1].subscriptStartIndex = startTokenIndex;
+      if (eat(tt.bracketL)) {
+        parseExpression();
+        expect(tt.bracketR);
+      } else if (eat(tt.parenL)) {
+        const callContextId = getNextContextId();
+        state.tokens[state.tokens.length - 1].contextId = callContextId;
+        parseCallExpressionArguments();
+        state.tokens[state.tokens.length - 1].contextId = callContextId;
+      } else if (isTypeScriptEnabled && (match(tt.lessThan) || match(tt.bitShiftL))) {
+        parseMaybeDecoratorArguments(startTokenIndex);
+      } else {
+        parseIdentifier();
+      }
+      continue;
+    }
+    if (match(tt.parenL) || (isTypeScriptEnabled && (match(tt.lessThan) || match(tt.bitShiftL)))) {
+      parseMaybeDecoratorArguments(startTokenIndex);
+      superSuffix = true;
+      continue;
+    }
+    if (match(tt.backQuote)) {
+      if (isSuperAtom) {
+        unexpected("'super' must be followed by an argument list or member access.");
+        break;
+      }
+      parseTemplate();
+      continue;
+    }
+    break;
+  }
+  if (isSuperAtom && !superSuffix) {
+    unexpected("'super' must be followed by an argument list or member access.");
+  }
+  if (state.tokens.length > startTokenIndex && state.tokens[startTokenIndex].isOptionalChainStart) {
+    state.tokens[state.tokens.length - 1].isOptionalChainEnd = true;
   }
 }
 
-export function baseParseMaybeDecoratorArguments(): void {
+function parseMaybeDecoratorArguments(startTokenIndex: number): void {
+  if (isTypeScriptEnabled) {
+    tsParseMaybeDecoratorArguments(startTokenIndex);
+  } else {
+    baseParseMaybeDecoratorArguments(startTokenIndex);
+  }
+}
+
+export function baseParseMaybeDecoratorArguments(startTokenIndex: number): void {
   if (eat(tt.parenL)) {
+    state.tokens[state.tokens.length - 1].subscriptStartIndex = startTokenIndex;
+    const callContextId = getNextContextId();
+    state.tokens[state.tokens.length - 1].contextId = callContextId;
     parseCallExpressionArguments();
+    state.tokens[state.tokens.length - 1].contextId = callContextId;
   }
 }
 
@@ -437,11 +625,20 @@ function parseDebuggerStatement(): void {
 }
 
 function parseDoStatement(): void {
+  const statementStartToken = state.tokens.length;
   next();
+  const bodyStartToken = state.tokens.length;
   parseStatement(false);
+  const bodyEndToken = state.tokens.length;
   expect(tt._while);
+  const startToken = state.tokens.length + 1;
   parseParenExpression();
+  const endToken = state.tokens.length - 1;
   eat(tt.semi);
+  state.expressionOwners.push({
+    kind: "do-test", startToken, endToken, statementStartToken, statementEndToken: state.tokens.length,
+    bodyStartToken, bodyEndToken,
+  });
 }
 
 function parseForStatement(): void {
@@ -478,6 +675,7 @@ function isUsingInLoop(): boolean {
 // part (semicolon immediately after the opening parenthesis), it
 // is a regular `for` loop.
 function parseAmbiguousForStatement(): void {
+  const statementStartToken = state.tokens.length;
   next();
 
   let forAwait = false;
@@ -491,7 +689,7 @@ function parseAmbiguousForStatement(): void {
     if (forAwait) {
       unexpected();
     }
-    parseFor();
+    parseFor([], statementStartToken);
     return;
   }
 
@@ -500,25 +698,36 @@ function parseAmbiguousForStatement(): void {
     if (isAwaitUsing) {
       expectContextual(ContextualKeyword._await);
     }
+    const declarationToken = state.tokens.length;
+    const isBlockScope = state.type !== tt._var;
     next();
-    parseVar(true, state.type !== tt._var);
+    const initializers = parseVar(true, isBlockScope);
+    for (const owner of initializers) {
+      owner.kind = "for-init";
+      owner.declarationToken = declarationToken;
+    }
     if (match(tt._in) || isContextual(ContextualKeyword._of)) {
-      parseForIn(forAwait);
+      parseForIn(forAwait, initializers, statementStartToken);
       return;
     }
-    parseFor();
+    parseFor(initializers, statementStartToken);
     return;
   }
 
+  const startToken = state.tokens.length;
   parseExpression(true);
+  const initializer: ExpressionOwner = {
+    kind: "for-init", startToken, endToken: state.tokens.length,
+    statementStartToken, statementEndToken: state.tokens.length,
+  };
   if (match(tt._in) || isContextual(ContextualKeyword._of)) {
-    parseForIn(forAwait);
+    parseForIn(forAwait, [initializer], statementStartToken);
     return;
   }
   if (forAwait) {
     unexpected();
   }
-  parseFor();
+  parseFor([initializer], statementStartToken);
 }
 
 function parseFunctionStatement(): void {
@@ -528,15 +737,24 @@ function parseFunctionStatement(): void {
 }
 
 function parseIfStatement(): void {
+  const statementStartToken = state.tokens.length;
   next();
+  const startToken = state.tokens.length + 1;
   parseParenExpression();
+  const endToken = state.tokens.length - 1;
+  const bodyStartToken = state.tokens.length;
   parseStatement(false);
   if (eat(tt._else)) {
     parseStatement(false);
   }
+  state.expressionOwners.push({
+    kind: "if-test", startToken, endToken, statementStartToken, statementEndToken: state.tokens.length,
+    bodyStartToken, bodyEndToken: state.tokens.length,
+  });
 }
 
 function parseReturnStatement(): void {
+  const statementStartToken = state.tokens.length;
   next();
 
   // In `return` (and `break`/`continue`), the keywords with
@@ -544,14 +762,22 @@ function parseReturnStatement(): void {
   // possibility to insert one.
 
   if (!isLineTerminator()) {
+    const startToken = state.tokens.length;
     parseExpression();
+    const endToken = state.tokens.length;
     semicolon();
+    state.expressionOwners.push({
+      kind: "return", startToken, endToken, statementStartToken, statementEndToken: state.tokens.length,
+    });
   }
 }
 
 function parseSwitchStatement(): void {
+  const statementStartToken = state.tokens.length;
   next();
+  const startToken = state.tokens.length + 1;
   parseParenExpression();
+  const endToken = state.tokens.length - 1;
   state.scopeDepth++;
   const startTokenIndex = state.tokens.length;
   expect(tt.braceL);
@@ -562,7 +788,12 @@ function parseSwitchStatement(): void {
       const isCase = match(tt._case);
       next();
       if (isCase) {
+        const caseStartToken = state.tokens.length;
         parseExpression();
+        state.expressionOwners.push({
+          kind: "switch-case", startToken: caseStartToken, endToken: state.tokens.length,
+          statementStartToken: caseStartToken - 1, statementEndToken: state.tokens.length + 1,
+        });
       }
       expect(tt.colon);
     } else {
@@ -573,12 +804,22 @@ function parseSwitchStatement(): void {
   const endTokenIndex = state.tokens.length;
   appendScope(state.scopes, startTokenIndex, endTokenIndex, false);
   state.scopeDepth--;
+  state.expressionOwners.push({
+    kind: "switch-discriminant", startToken, endToken, statementStartToken,
+    statementEndToken: state.tokens.length, bodyStartToken: startTokenIndex, bodyEndToken: state.tokens.length,
+  });
 }
 
 function parseThrowStatement(): void {
+  const statementStartToken = state.tokens.length;
   next();
+  const startToken = state.tokens.length;
   parseExpression();
+  const endToken = state.tokens.length;
   semicolon();
+  state.expressionOwners.push({
+    kind: "throw", startToken, endToken, statementStartToken, statementEndToken: state.tokens.length,
+  });
 }
 
 function parseCatchClauseParam(): void {
@@ -618,16 +859,32 @@ function parseTryStatement(): void {
   }
 }
 
-export function parseVarStatement(isBlockScope: boolean): void {
+export function parseVarStatement(isBlockScope: boolean, isSingleStatementBody = false): void {
+  const statementStartToken = state.tokens.length;
   next();
-  parseVar(false, isBlockScope);
+  const initializers = parseVar(false, isBlockScope);
   semicolon();
+  for (const owner of initializers) {
+    owner.statementStartToken = statementStartToken;
+    owner.statementEndToken = state.tokens.length;
+    owner.declarationToken = statementStartToken;
+    owner.isSingleStatementBody = isSingleStatementBody;
+    state.expressionOwners.push(owner);
+  }
 }
 
 function parseWhileStatement(): void {
+  const statementStartToken = state.tokens.length;
   next();
+  const startToken = state.tokens.length + 1;
   parseParenExpression();
+  const endToken = state.tokens.length - 1;
+  const bodyStartToken = state.tokens.length;
   parseStatement(false);
+  state.expressionOwners.push({
+    kind: "while-test", startToken, endToken, statementStartToken, statementEndToken: state.tokens.length,
+    bodyStartToken, bodyEndToken: state.tokens.length,
+  });
 }
 
 function parseEmptyStatement(): void {
@@ -679,47 +936,94 @@ export function parseBlockBody(end: TokenType): void {
 // `parseStatement` will already have parsed the init statement or
 // expression.
 
-function parseFor(): void {
+function parseFor(owners: Array<ExpressionOwner>, statementStartToken: number): void {
   expect(tt.semi);
   if (!match(tt.semi)) {
+    const startToken = state.tokens.length;
     parseExpression();
+    owners.push({
+      kind: "for-test", startToken, endToken: state.tokens.length,
+      statementStartToken, statementEndToken: state.tokens.length,
+    });
   }
   expect(tt.semi);
   if (!match(tt.parenR)) {
+    const startToken = state.tokens.length;
     parseExpression();
+    owners.push({
+      kind: "for-update", startToken, endToken: state.tokens.length,
+      statementStartToken, statementEndToken: state.tokens.length,
+    });
   }
   expect(tt.parenR);
+  const bodyStartToken = state.tokens.length;
   parseStatement(false);
+  recordForExpressionOwners(owners, statementStartToken, bodyStartToken);
 }
 
 // Parse a `for`/`in` and `for`/`of` loop, which are almost
 // same from parser's perspective.
 
-function parseForIn(forAwait: boolean): void {
+function parseForIn(forAwait: boolean, owners: Array<ExpressionOwner>, statementStartToken: number): void {
   if (forAwait) {
     eatContextual(ContextualKeyword._of);
   } else {
     next();
   }
+  const startToken = state.tokens.length;
   parseExpression();
+  owners.push({
+    kind: "for-right", startToken, endToken: state.tokens.length,
+    statementStartToken, statementEndToken: state.tokens.length,
+  });
   expect(tt.parenR);
+  const bodyStartToken = state.tokens.length;
   parseStatement(false);
+  recordForExpressionOwners(owners, statementStartToken, bodyStartToken);
+}
+
+function recordForExpressionOwners(
+  owners: Array<ExpressionOwner>,
+  statementStartToken: number,
+  bodyStartToken: number,
+): void {
+  for (const owner of owners) {
+    owner.statementStartToken = statementStartToken;
+    owner.statementEndToken = state.tokens.length;
+    owner.bodyStartToken = bodyStartToken;
+    owner.bodyEndToken = state.tokens.length;
+    state.expressionOwners.push(owner);
+  }
 }
 
 // Parse a list of variable declarations.
 
-function parseVar(isFor: boolean, isBlockScope: boolean): void {
+function parseVar(isFor: boolean, isBlockScope: boolean): Array<ExpressionOwner> {
+  const initializers: Array<ExpressionOwner> = [];
   while (true) {
+    const bindingStartToken = state.tokens.length;
     parseVarHead(isBlockScope);
+    const bindingEndToken = state.tokens.length;
     if (eat(tt.eq)) {
       const eqIndex = state.tokens.length - 1;
       parseMaybeAssign(isFor);
       state.tokens[eqIndex].rhsEndIndex = state.tokens.length;
+      initializers.push({
+        kind: "variable-initializer", startToken: eqIndex + 1, endToken: state.tokens.length,
+        statementStartToken: bindingStartToken, statementEndToken: state.tokens.length,
+        bindingStartToken, bindingEndToken,
+      });
+      if (state.tokens[bindingStartToken].type === tt.name) {
+        recordDecoratorClassName(eqIndex + 1, state.tokens.length, {
+          kind: "identifier", token: bindingStartToken,
+        });
+      }
     }
     if (!eat(tt.comma)) {
       break;
     }
   }
+  return initializers;
 }
 
 function parseVarHead(isBlockScope: boolean): void {
@@ -738,10 +1042,9 @@ export function parseFunction(
   functionStart: number,
   isStatement: boolean,
   optionalId: boolean = false,
+  isAsync: boolean = false,
 ): void {
-  if (match(tt.star)) {
-    next();
-  }
+  const isGenerator = eat(tt.star);
 
   if (isStatement && !optionalId && !match(tt.name) && !match(tt._yield)) {
     unexpected();
@@ -761,12 +1064,14 @@ export function parseFunction(
 
   const startTokenIndex = state.tokens.length;
   state.scopeDepth++;
-  parseFunctionParams();
-  parseFunctionBodyAndFinish(functionStart);
+  withFunctionParametersContext(isAsync, isGenerator, () => parseFunctionParams());
+  withFunctionContext(isAsync, isGenerator, () => {
+    parseFunctionBodyAndFinish(functionStart);
+  });
   const endTokenIndex = state.tokens.length;
   // In addition to the block scope of the function body, we need a separate function-style scope
   // that includes the params.
-  appendScope(state.scopes, startTokenIndex, endTokenIndex, true);
+  appendScope(state.scopes, startTokenIndex, endTokenIndex, true, true);
   state.scopeDepth--;
   if (nameScopeStartTokenIndex !== null) {
     appendScope(state.scopes, nameScopeStartTokenIndex, endTokenIndex, true);
@@ -777,13 +1082,14 @@ export function parseFunction(
 export function parseFunctionParams(
   allowModifiers: boolean = false,
   funcContextId: number = 0,
-): void {
+): {startToken: number; endToken: number} {
   if (isTypeScriptEnabled) {
     tsStartParseFunctionParams();
   } else if (isFlowEnabled) {
     flowStartParseFunctionParams();
   }
 
+  const startToken = state.tokens.length;
   expect(tt.parenL);
   if (funcContextId) {
     state.tokens[state.tokens.length - 1].contextId = funcContextId;
@@ -798,16 +1104,42 @@ export function parseFunctionParams(
   if (funcContextId) {
     state.tokens[state.tokens.length - 1].contextId = funcContextId;
   }
+  return {startToken, endToken: state.tokens.length};
 }
 
 // Parse a class declaration or literal (depending on the
 // `isStatement` parameter).
 
-export function parseClass(isStatement: boolean, optionalId: boolean = false): void {
+export function parseClass(
+  isStatement: boolean,
+  optionalId: boolean = false,
+  decorators: Array<DecoratorRecord> = [],
+  isExported: boolean = false,
+  isDefaultExport: boolean = false,
+  statementStartToken: number | null = null,
+  exportToken: number | null = null,
+  defaultToken: number | null = null,
+  classModifierStartToken: number | null = null,
+): void {
   // Put a context ID on the class keyword, the open-brace, and the close-brace, so that later
   // code can easily navigate to meaningful points on the class.
+  const classStartToken = state.tokens.length;
   const contextId = getNextContextId();
+  let actualClassModifierStartToken = classModifierStartToken ?? classStartToken;
+  if (classModifierStartToken === null) {
+    while (actualClassModifierStartToken > 0) {
+      const tokenType = state.tokens[actualClassModifierStartToken - 1].type;
+      if (tokenType !== tt._abstract && tokenType !== tt._declare) {
+        break;
+      }
+      actualClassModifierStartToken--;
+    }
+  }
+  const classModifiers = state.tokens.slice(actualClassModifierStartToken, classStartToken);
+  const isAbstract = classModifiers.some((token) => token.type === tt._abstract);
+  const isDeclare = classModifiers.some((token) => token.type === tt._declare);
 
+  state.classDepth++;
   next();
   state.tokens[state.tokens.length - 1].contextId = contextId;
   state.tokens[state.tokens.length - 1].isExpression = !isStatement;
@@ -820,9 +1152,10 @@ export function parseClass(isStatement: boolean, optionalId: boolean = false): v
     state.scopeDepth++;
   }
   parseClassId(isStatement, optionalId);
-  parseClassSuper();
+  const heritage = parseClassSuper();
   const openBraceIndex = state.tokens.length;
-  parseClassBody(contextId);
+  const elements = parseClassBody(contextId);
+  state.classDepth--;
   if (state.error) {
     return;
   }
@@ -832,6 +1165,59 @@ export function parseClass(isStatement: boolean, optionalId: boolean = false): v
     const endTokenIndex = state.tokens.length;
     appendScope(state.scopes, nameScopeStartTokenIndex, endTokenIndex, false);
     state.scopeDepth--;
+  }
+  if (heritage !== null) {
+    state.expressionOwners.push({
+      kind: "class-heritage", ...heritage,
+      statementStartToken: classStartToken, statementEndToken: state.tokens.length,
+      awaitContext: state.awaitContext,
+      yieldContext: state.yieldContext,
+    });
+  }
+  {
+    const classToken = classStartToken;
+    const nameToken = state.tokens[classToken + 1]?.type === tt.name ? classToken + 1 : null;
+    const classInfo: DecoratedClass = {
+      classToken,
+      classStartToken: classToken,
+      classEndToken: state.tokens.length,
+      statementStartToken:
+        statementStartToken ?? exportToken ?? decorators[0]?.startToken ?? actualClassModifierStartToken,
+      statementEndToken: state.tokens.length,
+      startToken:
+        decorators[0]?.startToken ??
+        elements.find((element) => element.decorators.length > 0)?.startToken ??
+        classToken,
+      endToken: state.tokens.length,
+      start:
+        decorators[0]?.start ??
+        elements.find((element) => element.decorators.length > 0)?.start ??
+        state.tokens[classToken].start,
+      end: state.tokens[state.tokens.length - 1].end,
+      headerStartToken: classToken,
+      headerEndToken: openBraceIndex,
+      openBraceToken: openBraceIndex,
+      closeBraceToken: state.tokens.length - 1,
+      nameToken,
+      nameContext: null,
+      modifierStartToken: actualClassModifierStartToken,
+      modifierEndToken: classToken,
+      exportToken,
+      defaultToken,
+      heritageStartToken: heritage?.startToken ?? null,
+      heritageEndToken: heritage?.endToken ?? null,
+      isExpression: !isStatement,
+      isExported,
+      isDefaultExport,
+      isAbstract,
+      isDeclare,
+      decorators,
+      elements,
+    };
+    state.classes.push(classInfo);
+    if (decorators.length > 0 || elements.some((element) => element.decorators.length > 0)) {
+      state.decoratedClasses.push(classInfo);
+    }
   }
 }
 
@@ -843,7 +1229,70 @@ function isClassMethod(): boolean {
   return match(tt.parenL) || match(tt.lessThan);
 }
 
-function parseClassBody(classContextId: number): void {
+interface ParsedClassMember {
+  kind: DecoratedElementKind;
+  modifierStartToken: number;
+  modifierEndToken: number;
+  keyStartToken: number | null;
+  keyEndToken: number | null;
+  keyExpressionStartToken: number | null;
+  keyExpressionEndToken: number | null;
+  valueStartToken: number | null;
+  valueEndToken: number | null;
+  bodyStartToken: number | null;
+  bodyEndToken: number | null;
+  isStatic: boolean;
+  isPrivate: boolean;
+  isComputed: boolean;
+  isAsync: boolean;
+  isGenerator: boolean;
+  isAbstract: boolean;
+  isDeclare: boolean;
+  isReadonly: boolean;
+  isAutoAccessor: boolean;
+  isDefinite: boolean;
+  isOptional: boolean;
+  hasInitializer: boolean;
+  hasSemicolon: boolean;
+  isBareField: boolean;
+  paramsStartToken: number | null;
+  paramsEndToken: number | null;
+  parameterCount: number | null;
+  hasParameterDecorators: boolean;
+  hasParameterProperties: boolean;
+}
+
+interface ParsedParameterMetadata {
+  paramsStartToken: number;
+  paramsEndToken: number;
+  parameterCount: number;
+  hasParameterDecorators: boolean;
+  hasParameterProperties: boolean;
+  bodyStartToken: number | null;
+  bodyEndToken: number | null;
+}
+
+interface ParsedPropertyMetadata {
+  valueStartToken: number | null;
+  valueEndToken: number | null;
+  isDefinite: boolean;
+  hasInitializer: boolean;
+  hasSemicolon: boolean;
+}
+
+interface ParsedClassMemberOptions {
+  isStatic: boolean;
+  isAsync?: boolean;
+  isGenerator?: boolean;
+  parameters?: ParsedParameterMetadata;
+  body?: {startToken: number; endToken: number};
+  property?: ParsedPropertyMetadata;
+  isOptional?: boolean;
+}
+
+function parseClassBody(classContextId: number): Array<DecoratedElement> {
+  const elements: Array<DecoratedElement> = [];
+  const privateDeclarations = new Map<string, {kind: DecoratedElementKind; isStatic: boolean; paired: boolean}>();
   expect(tt.braceL);
 
   while (!eat(tt.braceR) && !state.error) {
@@ -851,78 +1300,287 @@ function parseClassBody(classContextId: number): void {
       continue;
     }
 
-    if (match(tt.at)) {
+    const decorators: Array<DecoratorRecord> = [];
+    while (match(tt.at)) {
+      const startToken = state.tokens.length;
       parseDecorator();
-      continue;
+      const endToken = state.tokens.length;
+      decorators.push(createDecoratorRecord(startToken, endToken, startToken + 1, endToken, state.tokens));
     }
+    if (decorators.length > 0 && match(tt.semi)) {
+      unexpected("Decorators must precede a class element");
+      break;
+    }
+    const memberStartToken = state.tokens.length;
     const memberStart = state.start;
-    parseClassMember(memberStart, classContextId);
+    const parsedMember = parseClassMember(memberStart, classContextId);
+    if (parsedMember.isPrivate && !parsedMember.isDeclare && !parsedMember.isAbstract &&
+      (parsedMember.kind === "field" || parsedMember.kind === "accessor" || parsedMember.bodyStartToken !== null)) {
+      const keyToken = state.tokens[parsedMember.keyEndToken! - 1];
+      const name = getIdentifierName(input, keyToken);
+      const previous = privateDeclarations.get(name);
+      const accessorPair = previous !== undefined && !previous.paired &&
+        previous.isStatic === parsedMember.isStatic &&
+        ((previous.kind === "getter" && parsedMember.kind === "setter") ||
+          (previous.kind === "setter" && parsedMember.kind === "getter"));
+      if (previous !== undefined && !accessorPair) {
+        unexpected(`Private name #${name} has already been declared`, keyToken.start);
+        break;
+      }
+      privateDeclarations.set(name, {kind: parsedMember.kind, isStatic: parsedMember.isStatic, paired: accessorPair});
+    }
+    const endToken = state.tokens.length;
+    if (parsedMember.keyExpressionStartToken !== null && parsedMember.keyExpressionEndToken !== null &&
+      parsedMember.isComputed) {
+      state.expressionOwners.push({
+        kind: "class-key", startToken: parsedMember.keyExpressionStartToken,
+        endToken: parsedMember.keyExpressionEndToken,
+        statementStartToken: memberStartToken, statementEndToken: endToken,
+        awaitContext: state.awaitContext,
+        yieldContext: state.yieldContext,
+      });
+    }
+    if (parsedMember.valueStartToken !== null && parsedMember.valueEndToken !== null) {
+      state.expressionOwners.push({
+        kind: "class-field", startToken: parsedMember.valueStartToken,
+        endToken: parsedMember.valueEndToken,
+        statementStartToken: memberStartToken, statementEndToken: endToken,
+      });
+    }
+    elements.push({
+      startToken: decorators[0]?.startToken ?? memberStartToken,
+      memberStartToken,
+      endToken,
+      start: decorators[0]?.start ?? memberStart,
+      end: state.tokens[endToken - 1]?.end ?? memberStart,
+      decorators,
+      ...parsedMember,
+      modifierStart: state.tokens[parsedMember.modifierStartToken]?.start ?? memberStart,
+      modifierEnd:
+        state.tokens[parsedMember.modifierEndToken]?.start ??
+        state.tokens[parsedMember.modifierEndToken - 1]?.end ??
+        memberStart,
+      isInvalidTarget:
+        parsedMember.kind === "constructor" ||
+        parsedMember.kind === "static-block" ||
+        parsedMember.kind === "invalid",
+    });
   }
+  return elements;
 }
 
-function parseClassMember(memberStart: number, classContextId: number): void {
+function createParsedClassMember(
+  kind: DecoratedElementKind,
+  modifierStartToken: number,
+  modifierEndToken: number,
+  keyStartToken: number | null,
+  keyEndToken: number | null,
+  options: ParsedClassMemberOptions,
+): ParsedClassMember {
+  const {
+    isStatic,
+    isAsync = false,
+    isGenerator = false,
+    parameters,
+    body,
+    property,
+    isOptional = false,
+  } = options;
+  const keyToken = keyStartToken === null ? null : state.tokens[keyStartToken];
+  if (keyStartToken !== null && keyEndToken !== null) {
+    const isPrivate = keyToken?.type === tt.hash;
+    const isConstructorName = isClassConstructorName(
+      keyStartToken + (isPrivate ? 1 : 0),
+      keyEndToken,
+    );
+    if (isConstructorName) {
+      const isField = kind === "field" || kind === "accessor";
+      if (isPrivate || isField || (!isStatic && kind !== "constructor")) {
+        unexpected(
+          isPrivate
+            ? "Class constructor may not be private"
+            : isField
+              ? "Classes may not have a field named 'constructor'"
+              : "Class constructor may not be an async method, generator, or accessor",
+          keyToken?.start,
+        );
+      }
+    }
+    if (isStatic && !isPrivate && keyToken?.type !== tt.bracketL &&
+      classPropertyLiteralName(keyStartToken, keyEndToken) === "prototype") {
+      unexpected("Classes may not have a static property named 'prototype'", keyToken?.start);
+    }
+  }
+  const keyExpressionStartToken =
+    keyStartToken === null ? null : keyToken?.type === tt.bracketL ? keyStartToken + 1 : keyStartToken;
+  const keyExpressionEndToken =
+    keyEndToken === null ? null : keyToken?.type === tt.bracketL ? keyEndToken - 1 : keyEndToken;
+  const modifierTokens = state.tokens.slice(modifierStartToken, modifierEndToken);
+  if (
+    property?.valueStartToken !== null && property?.valueStartToken !== undefined &&
+    property.valueEndToken !== null && keyStartToken !== null && keyEndToken !== null
+  ) {
+    recordDecoratorClassName(property.valueStartToken, property.valueEndToken, {
+      kind: "property", startToken: keyStartToken, endToken: keyEndToken, isClassField: true,
+    });
+  }
+  return {
+    kind,
+    modifierStartToken,
+    modifierEndToken,
+    keyStartToken,
+    keyEndToken,
+    keyExpressionStartToken,
+    keyExpressionEndToken,
+    valueStartToken: property?.valueStartToken ?? null,
+    valueEndToken: property?.valueEndToken ?? null,
+    bodyStartToken: body?.startToken ?? parameters?.bodyStartToken ?? null,
+    bodyEndToken: body?.endToken ?? parameters?.bodyEndToken ?? null,
+    isStatic,
+    isPrivate: keyToken?.type === tt.hash,
+    isComputed: keyToken?.type === tt.bracketL,
+    isAsync,
+    isGenerator,
+    isAbstract: modifierTokens.some((token) => token.type === tt._abstract),
+    isDeclare: modifierTokens.some((token) => token.type === tt._declare),
+    isReadonly: modifierTokens.some((token) => token.type === tt._readonly),
+    isAutoAccessor: kind === "accessor",
+    isDefinite: property?.isDefinite ?? false,
+    isOptional,
+    hasInitializer: property?.hasInitializer ?? false,
+    hasSemicolon: property?.hasSemicolon ?? false,
+    isBareField: (kind === "field" || kind === "accessor") && !(property?.hasInitializer ?? false),
+    paramsStartToken: parameters?.paramsStartToken ?? null,
+    paramsEndToken: parameters?.paramsEndToken ?? null,
+    parameterCount: parameters?.parameterCount ?? null,
+    hasParameterDecorators: parameters?.hasParameterDecorators ?? false,
+    hasParameterProperties: parameters?.hasParameterProperties ?? false,
+  };
+}
+
+function parseClassMember(memberStart: number, classContextId: number): ParsedClassMember {
+  const modifierStartToken = state.tokens.length;
   if (isTypeScriptEnabled) {
     tsParseModifiers(TS_CLASS_MEMBER_MODIFIER_MASK);
   }
-  let isStatic = false;
+  let isStatic = state.tokens.slice(modifierStartToken).some((token) => token.type === tt._static);
+  let modifierEndToken = state.tokens.length;
   if (match(tt.name) && state.contextualKeyword === ContextualKeyword._static) {
     parseIdentifier(); // eats 'static'
     if (isClassMethod()) {
-      parseClassMethod(memberStart, /* isConstructor */ false);
-      return;
+      const key = state.tokens.length - 1;
+      const parameters = parseClassMethod(memberStart, /* isConstructor */ false);
+      return createParsedClassMember("method", modifierStartToken, modifierEndToken, key, key + 1, {
+        isStatic: false,
+        parameters,
+      });
     } else if (isClassProperty()) {
-      parseClassProperty();
-      return;
+      const key = state.tokens.length - 1;
+      const property = parseClassProperty();
+      return createParsedClassMember("field", modifierStartToken, modifierEndToken, key, key + 1, {
+        isStatic: false,
+        property,
+      });
     }
     // otherwise something static
     state.tokens[state.tokens.length - 1].type = tt._static;
     isStatic = true;
+    modifierEndToken = state.tokens.length;
 
     if (match(tt.braceL)) {
       // This is a static block. Mark the word "static" with the class context ID for class element
       // detection and parse as a regular block.
       state.tokens[state.tokens.length - 1].contextId = classContextId;
-      parseBlock();
-      return;
+      const bodyStartToken = state.tokens.length;
+      withAwaitYieldContext(true, false, () => parseBlock(true));
+      return createParsedClassMember(
+        "static-block",
+        modifierStartToken,
+        modifierEndToken,
+        null,
+        null,
+        {isStatic: true, body: {startToken: bodyStartToken, endToken: state.tokens.length}},
+      );
     }
   }
 
-  parseClassMemberWithIsStatic(memberStart, isStatic, classContextId);
+  return parseClassMemberWithIsStatic(
+    memberStart,
+    isStatic,
+    classContextId,
+    modifierStartToken,
+    modifierEndToken,
+  );
 }
 
 function parseClassMemberWithIsStatic(
   memberStart: number,
   isStatic: boolean,
   classContextId: number,
-): void {
+  modifierStartToken: number,
+  modifierEndToken: number,
+): ParsedClassMember {
   if (isTypeScriptEnabled) {
     if (tsTryParseClassMemberWithIsStatic(isStatic)) {
-      return;
+      return createParsedClassMember(
+        "invalid",
+        modifierStartToken,
+        state.tokens.length,
+        null,
+        null,
+        {isStatic},
+      );
     }
+    modifierEndToken = state.tokens.length;
+    isStatic ||= state.tokens
+      .slice(modifierStartToken, modifierEndToken)
+      .some((token) => token.type === tt._static);
   }
   if (eat(tt.star)) {
     // a generator
-    parseClassPropertyName(classContextId);
-    parseClassMethod(memberStart, /* isConstructor */ false);
-    return;
+    modifierEndToken = state.tokens.length;
+    const key = parseClassPropertyName(classContextId);
+    const isOptional = parsePostMemberNameModifiers();
+    const parameters = parseClassMethod(memberStart, /* isConstructor */ false, false, true);
+    return createParsedClassMember(
+      "method",
+      modifierStartToken,
+      modifierEndToken,
+      key.startToken,
+      key.endToken,
+      {isStatic, isGenerator: true, parameters, isOptional},
+    );
   }
 
   // Get the identifier name so we can tell if it's actually a keyword like "async", "get", or
   // "set".
-  parseClassPropertyName(classContextId);
-  let isConstructor = false;
-  const token = state.tokens[state.tokens.length - 1];
-  // We allow "constructor" as either an identifier or a string.
-  if (token.contextualKeyword === ContextualKeyword._constructor) {
-    isConstructor = true;
-  }
-  parsePostMemberNameModifiers();
+  const key = parseClassPropertyName(classContextId);
+  const isConstructor = !isStatic && isClassConstructorName(key.startToken, key.endToken);
+  const token = state.tokens[key.endToken - 1];
+  const isOptional = parsePostMemberNameModifiers();
 
   if (isClassMethod()) {
-    parseClassMethod(memberStart, isConstructor);
+    const parameters = parseClassMethod(memberStart, isConstructor);
+    return createParsedClassMember(
+      isConstructor ? "constructor" : "method",
+      modifierStartToken,
+      modifierEndToken,
+      key.startToken,
+      key.endToken,
+      {isStatic, parameters, isOptional},
+    );
   } else if (isClassProperty()) {
-    parseClassProperty();
+    const property = parseClassProperty();
+    return createParsedClassMember(
+      "field",
+      modifierStartToken,
+      modifierEndToken,
+      key.startToken,
+      key.endToken,
+      {isStatic, property, isOptional},
+    );
   } else if (token.contextualKeyword === ContextualKeyword._async && !isLineTerminator()) {
+    const asyncModifierStartToken = key.startToken;
     state.tokens[state.tokens.length - 1].type = tt._async;
     // an async method
     const isGenerator = match(tt.star);
@@ -931,9 +1589,18 @@ function parseClassMemberWithIsStatic(
     }
 
     // The so-called parsed name would have been "async": get the real name.
-    parseClassPropertyName(classContextId);
-    parsePostMemberNameModifiers();
-    parseClassMethod(memberStart, false /* isConstructor */);
+    const asyncKey = parseClassPropertyName(classContextId);
+    const asyncModifierEndToken = asyncKey.startToken;
+    const isAsyncOptional = parsePostMemberNameModifiers();
+    const parameters = parseClassMethod(memberStart, false /* isConstructor */, true, isGenerator);
+    return createParsedClassMember(
+      "method",
+      Math.min(modifierStartToken, asyncModifierStartToken),
+      Math.max(modifierEndToken, asyncModifierEndToken),
+      asyncKey.startToken,
+      asyncKey.endToken,
+      {isStatic, isAsync: true, isGenerator, parameters, isOptional: isAsyncOptional},
+    );
   } else if (
     (token.contextualKeyword === ContextualKeyword._get ||
       token.contextualKeyword === ContextualKeyword._set) &&
@@ -947,20 +1614,73 @@ function parseClassMemberWithIsStatic(
     // `get\n*` is an uninitialized property named 'get' followed by a generator.
     // a getter or setter
     // The so-called parsed name would have been "get/set": get the real name.
-    parseClassPropertyName(classContextId);
-    parseClassMethod(memberStart, /* isConstructor */ false);
+    const accessorKey = parseClassPropertyName(classContextId);
+    const accessorModifierStartToken = key.startToken;
+    const accessorModifierEndToken = accessorKey.startToken;
+    const parameters = parseClassMethod(memberStart, /* isConstructor */ false);
+    return createParsedClassMember(
+      token.contextualKeyword === ContextualKeyword._get ? "getter" : "setter",
+      Math.min(modifierStartToken, accessorModifierStartToken),
+      Math.max(modifierEndToken, accessorModifierEndToken),
+      accessorKey.startToken,
+      accessorKey.endToken,
+      {isStatic, parameters},
+    );
   } else if (token.contextualKeyword === ContextualKeyword._accessor && !isLineTerminator()) {
-    parseClassPropertyName(classContextId);
-    parseClassProperty();
+    const accessorModifierStartToken = key.startToken;
+    const accessorKey = parseClassPropertyName(classContextId);
+    const accessorModifierEndToken = accessorKey.startToken;
+    const property = parseClassProperty();
+    return createParsedClassMember(
+      "accessor",
+      Math.min(modifierStartToken, accessorModifierStartToken),
+      Math.max(modifierEndToken, accessorModifierEndToken),
+      accessorKey.startToken,
+      accessorKey.endToken,
+      {isStatic, property},
+    );
   } else if (isLineTerminator()) {
     // an uninitialized class property (due to ASI, since we don't otherwise recognize the next token)
-    parseClassProperty();
+    const property = parseClassProperty();
+    return createParsedClassMember(
+      "field",
+      modifierStartToken,
+      modifierEndToken,
+      key.startToken,
+      key.endToken,
+      {isStatic, property},
+    );
   } else {
     unexpected();
+    return createParsedClassMember(
+      "invalid",
+      modifierStartToken,
+      modifierEndToken,
+      key.startToken,
+      key.endToken,
+      {isStatic},
+    );
   }
 }
 
-function parseClassMethod(functionStart: number, isConstructor: boolean): void {
+function isClassConstructorName(startToken: number, endToken: number): boolean {
+  return classPropertyLiteralName(startToken, endToken) === "constructor";
+}
+
+function classPropertyLiteralName(startToken: number, endToken: number): string | null {
+  if (endToken !== startToken + 1) return null;
+  const token = state.tokens[startToken];
+  if (token.type === tt.string) return getStringValue(input, token);
+  if (token.type === tt.name) return getIdentifierName(input, token);
+  return null;
+}
+
+function parseClassMethod(
+  functionStart: number,
+  isConstructor: boolean,
+  isAsync: boolean = false,
+  isGenerator: boolean = false,
+): ParsedParameterMetadata {
   if (isTypeScriptEnabled) {
     tsTryParseTypeParameters();
   } else if (isFlowEnabled) {
@@ -968,24 +1688,87 @@ function parseClassMethod(functionStart: number, isConstructor: boolean): void {
       flowParseTypeParameterDeclaration();
     }
   }
-  parseMethod(functionStart, isConstructor);
+  const method = parseMethod(functionStart, isConstructor, isAsync, isGenerator);
+  return findParsedParameterMetadata(method);
+}
+
+function findParsedParameterMetadata(method: ReturnType<typeof parseMethod>): ParsedParameterMetadata {
+  const {paramsStartToken, paramsEndToken, bodyStartToken, bodyEndToken} = method;
+  const paramsContextId = method.contextId;
+  const hasParameterContent = paramsStartToken + 1 < paramsEndToken - 1;
+  let parameterSeparatorCount = 0;
+  let hasParameterDecorators = false;
+  let hasParameterProperties = false;
+  let parameterStartToken = paramsStartToken + 1;
+  for (let tokenIndex = parameterStartToken; tokenIndex < paramsEndToken - 1; tokenIndex++) {
+    const token = state.tokens[tokenIndex];
+    if (token.type === tt.comma && token.contextId === paramsContextId) {
+      parameterSeparatorCount++;
+      hasParameterDecorators ||= state.tokens[parameterStartToken]?.type === tt.at;
+      hasParameterProperties ||= hasParameterPropertyModifier(parameterStartToken, tokenIndex);
+      parameterStartToken = tokenIndex + 1;
+    }
+  }
+  hasParameterDecorators ||= state.tokens[parameterStartToken]?.type === tt.at;
+  hasParameterProperties ||= hasParameterPropertyModifier(parameterStartToken, paramsEndToken - 1);
+  const hasTrailingComma =
+    state.tokens[paramsEndToken - 2]?.type === tt.comma &&
+    state.tokens[paramsEndToken - 2]?.contextId === paramsContextId;
+
+  return {
+    paramsStartToken,
+    paramsEndToken,
+    parameterCount: hasParameterContent
+      ? parameterSeparatorCount + (hasTrailingComma ? 0 : 1)
+      : 0,
+    hasParameterDecorators,
+    hasParameterProperties,
+    bodyStartToken,
+    bodyEndToken,
+  };
+}
+
+function hasParameterPropertyModifier(startToken: number, endToken: number): boolean {
+  for (let tokenIndex = startToken; tokenIndex < endToken; tokenIndex++) {
+    const token = state.tokens[tokenIndex];
+    if (token.type === tt.ellipsis) {
+      continue;
+    }
+    if (
+      token.type === tt._public ||
+      token.type === tt._private ||
+      token.type === tt._protected ||
+      token.type === tt._readonly ||
+      token.type === tt._override
+    ) {
+      return true;
+    }
+    break;
+  }
+  return false;
 }
 
 // Return the name of the class property, if it is a simple identifier.
-export function parseClassPropertyName(classContextId: number): void {
+export function parseClassPropertyName(classContextId: number): {startToken: number; endToken: number} {
+  const startToken = state.tokens.length;
   parsePropertyName(classContextId);
+  return {startToken, endToken: state.tokens.length};
 }
 
-export function parsePostMemberNameModifiers(): void {
+export function parsePostMemberNameModifiers(): boolean {
   if (isTypeScriptEnabled) {
     const oldIsType = pushTypeContext(0);
-    eat(tt.question);
+    const isOptional = eat(tt.question);
     popTypeContext(oldIsType);
+    return isOptional;
   }
+  return false;
 }
 
-export function parseClassProperty(): void {
+export function parseClassProperty(): ParsedPropertyMetadata {
+  let isDefinite = false;
   if (isTypeScriptEnabled) {
+    isDefinite = match(tt.bang);
     eatTypeToken(tt.bang);
     tsTryParseTypeAnnotation();
   } else if (isFlowEnabled) {
@@ -994,13 +1777,27 @@ export function parseClassProperty(): void {
     }
   }
 
+  let valueStartToken: number | null = null;
+  let valueEndToken: number | null = null;
+  let hasInitializer = false;
   if (match(tt.eq)) {
     const equalsTokenIndex = state.tokens.length;
     next();
+    valueStartToken = state.tokens.length;
     parseMaybeAssign();
+    valueEndToken = state.tokens.length;
+    hasInitializer = true;
     state.tokens[equalsTokenIndex].rhsEndIndex = state.tokens.length;
   }
+  const hasSemicolon = match(tt.semi);
   semicolon();
+  return {
+    valueStartToken,
+    valueEndToken,
+    isDefinite,
+    hasInitializer,
+    hasSemicolon,
+  };
 }
 
 function parseClassId(isStatement: boolean, optionalId: boolean = false): void {
@@ -1026,34 +1823,61 @@ function parseClassId(isStatement: boolean, optionalId: boolean = false): void {
 }
 
 // Returns true if there was a superclass.
-function parseClassSuper(): void {
+function parseClassSuper(): {startToken: number; endToken: number} | null {
   let hasSuper = false;
+  let startToken: number | null = null;
+  let endToken: number | null = null;
   if (eat(tt._extends)) {
+    startToken = state.tokens.length;
     parseExprSubscripts();
+    endToken = state.tokens.length;
     hasSuper = true;
   } else {
     hasSuper = false;
   }
   if (isTypeScriptEnabled) {
-    tsAfterParseClassSuper(hasSuper);
+    const typeArgumentEndToken = tsAfterParseClassSuper(hasSuper);
+    if (typeArgumentEndToken !== null) {
+      endToken = typeArgumentEndToken;
+    }
   } else if (isFlowEnabled) {
-    flowAfterParseClassSuper(hasSuper);
+    const typeArgumentEndToken = flowAfterParseClassSuper(hasSuper);
+    if (typeArgumentEndToken !== null) {
+      endToken = typeArgumentEndToken;
+    }
   }
+  return startToken === null || endToken === null ? null : {startToken, endToken};
 }
 
 // Parses module export declaration.
 
-export function parseExport(): void {
+export function parseExport(
+  decorators: Array<DecoratorRecord> = [],
+  exportToken: number | null = null,
+  statementStartToken: number | null = null,
+): void {
   const exportIndex = state.tokens.length - 1;
+  const actualStatementStartToken = statementStartToken ?? exportToken ?? exportIndex;
   if (isTypeScriptEnabled) {
     if (tsTryParseExport()) {
+      if (decorators.length > 0) {
+        unexpected("Decorators may only decorate class declarations");
+      }
       return;
     }
   }
   // export * from '...'
   if (shouldParseExportStar()) {
+    if (decorators.length > 0) {
+      unexpected("Decorators may only decorate class declarations");
+      return;
+    }
     parseExportStar();
   } else if (isExportDefaultSpecifier()) {
+    if (decorators.length > 0) {
+      unexpected("Decorators may only decorate class declarations");
+      return;
+    }
     // export default from
     parseIdentifier();
     if (match(tt.comma) && lookaheadType() === tt.star) {
@@ -1067,10 +1891,15 @@ export function parseExport(): void {
     parseExportFrom();
   } else if (eat(tt._default)) {
     // export default ...
-    parseExportDefaultExpression();
+    const defaultToken = state.tokens.length - 1;
+    parseExportDefaultExpression(decorators, exportToken ?? exportIndex, actualStatementStartToken, defaultToken);
   } else if (shouldParseExportDeclaration()) {
-    parseExportDeclaration();
+    parseExportDeclaration(decorators, exportToken ?? exportIndex, actualStatementStartToken);
   } else {
+    if (decorators.length > 0) {
+      unexpected("Decorators may only decorate class declarations");
+      return;
+    }
     // export { x, y as z } [from '...']
     parseExportSpecifiers();
     parseExportFrom();
@@ -1078,9 +1907,25 @@ export function parseExport(): void {
   state.tokens[exportIndex].rhsEndIndex = state.tokens.length;
 }
 
-function parseExportDefaultExpression(): void {
+function parseExportDefaultExpression(
+  decorators: Array<DecoratorRecord> = [],
+  exportToken: number | null = null,
+  statementStartToken: number | null = null,
+  defaultToken: number | null = null,
+): void {
+  if (match(tt.at)) {
+    if (decorators.length > 0) {
+      unexpected("Decorators may not appear after export when also present before export");
+      return;
+    }
+    decorators = decorators.concat(parseDecorators());
+  }
+  if (decorators.length > 0 && !match(tt._class) && !isDecoratedAbstractClassStart()) {
+    unexpected("Decorators may only decorate class declarations");
+    return;
+  }
   if (isTypeScriptEnabled) {
-    if (tsTryParseExportDefaultExpression()) {
+    if (tsTryParseExportDefaultExpression(decorators, exportToken, statementStartToken, defaultToken)) {
       return;
     }
   }
@@ -1091,30 +1936,50 @@ function parseExportDefaultExpression(): void {
   }
   const functionStart = state.start;
   if (eat(tt._function)) {
-    parseFunction(functionStart, true, true);
+    parseFunction(functionStart, true, true, true);
   } else if (isContextual(ContextualKeyword._async) && lookaheadType() === tt._function) {
     // async function declaration
     eatContextual(ContextualKeyword._async);
     eat(tt._function);
-    parseFunction(functionStart, true, true);
+    parseFunction(functionStart, true, true, true);
   } else if (match(tt._class)) {
-    parseClass(true, true);
-  } else if (match(tt.at)) {
-    parseDecorators();
-    parseClass(true, true);
+    parseClass(true, true, decorators, true, true, statementStartToken, exportToken, defaultToken);
   } else {
+    const expressionStartToken = state.tokens.length;
     parseMaybeAssign();
+    recordDecoratorClassName(expressionStartToken, state.tokens.length, {kind: "default"});
     semicolon();
   }
 }
 
-function parseExportDeclaration(): void {
+function parseExportDeclaration(
+  decorators: Array<DecoratorRecord> = [],
+  exportToken: number | null = null,
+  statementStartToken: number | null = null,
+): void {
+  const hasDecoratorsBeforeExport = decorators.length > 0;
+  if (match(tt.at)) {
+    if (hasDecoratorsBeforeExport) {
+      unexpected("Decorators may not appear after export when also present before export");
+      return;
+    }
+    decorators = decorators.concat(parseDecorators());
+  }
+  if (decorators.length > 0 && eat(tt._default)) {
+    if (!hasDecoratorsBeforeExport) {
+      unexpected("Decorators are not valid between export and default");
+      return;
+    }
+    const defaultToken = state.tokens.length - 1;
+    parseExportDefaultExpression(decorators, exportToken, statementStartToken, defaultToken);
+    return;
+  }
   if (isTypeScriptEnabled) {
-    tsParseExportDeclaration();
+    tsParseExportDeclaration(decorators, exportToken, statementStartToken);
   } else if (isFlowEnabled) {
-    flowParseExportDeclaration();
+    flowParseExportDeclaration(decorators, exportToken, statementStartToken);
   } else {
-    parseStatement(true);
+    parseStatement(true, true, false, decorators, exportToken, statementStartToken);
   }
 }
 

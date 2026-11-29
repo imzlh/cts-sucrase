@@ -12,7 +12,8 @@ import {
 } from "../tokenizer/index";
 import {ContextualKeyword} from "../tokenizer/keywords";
 import {TokenType, TokenType as tt} from "../tokenizer/types";
-import {input, restoreParserState, state} from "../traverser/base";
+import type {DecoratorRecord} from "../decorators";
+import {input, restoreParserState, state, withFunctionParametersContext} from "../traverser/base";
 import {
   baseParseMaybeAssign,
   baseParseSubscript,
@@ -713,13 +714,15 @@ export function flowParseVariance(): void {
 // Overrides
 // ==================================
 
-export function flowParseFunctionBodyAndFinish(funcContextId: number): void {
+export function flowParseFunctionBodyAndFinish(funcContextId: number): number | null {
   // For arrow functions, `parseArrow` handles the return type itself.
   if (match(tt.colon)) {
     flowParseTypeAndPredicateInitialiser();
   }
 
+  const bodyStartToken = state.tokens.length;
   parseFunctionBody(false, funcContextId);
+  return bodyStartToken;
 }
 
 export function flowParseSubscript(
@@ -888,7 +891,15 @@ export function flowShouldDisallowExportDefaultSpecifier(): boolean {
   );
 }
 
-export function flowParseExportDeclaration(): void {
+export function flowParseExportDeclaration(
+  decorators: Array<DecoratorRecord> = [],
+  exportToken: number | null = null,
+  statementStartToken: number | null = null,
+): void {
+  if (decorators.length > 0) {
+    parseStatement(true, true, false, decorators, exportToken, statementStartToken);
+    return;
+  }
   if (isContextual(ContextualKeyword._type)) {
     const oldIsType = pushTypeContext(1);
     next();
@@ -914,7 +925,7 @@ export function flowParseExportDeclaration(): void {
     flowParseInterface();
     popTypeContext(oldIsType);
   } else {
-    parseStatement(true);
+    parseStatement(true, true, false, decorators, exportToken, statementStartToken);
   }
 }
 
@@ -933,9 +944,11 @@ export function flowParseExportStar(): void {
 }
 
 // parse a the super class type parameters and implements
-export function flowAfterParseClassSuper(hasSuper: boolean): void {
+export function flowAfterParseClassSuper(hasSuper: boolean): number | null {
+  let typeArgumentEndToken: number | null = null;
   if (hasSuper && match(tt.lessThan)) {
     flowParseTypeParameterInstantiation();
+    typeArgumentEndToken = state.tokens.length;
   }
   if (isContextual(ContextualKeyword._implements)) {
     const oldIsType = pushTypeContext(0);
@@ -949,6 +962,7 @@ export function flowAfterParseClassSuper(hasSuper: boolean): void {
     } while (eat(tt.comma));
     popTypeContext(oldIsType);
   }
+  return typeArgumentEndToken;
 }
 
 // parse type parameters for object method shorthand
@@ -1190,11 +1204,11 @@ export function flowParseSubscripts(startTokenIndex: number, noCalls: boolean = 
 function parseAsyncArrowWithTypeParameters(): boolean {
   state.scopeDepth++;
   const startTokenIndex = state.tokens.length;
-  parseFunctionParams();
+  withFunctionParametersContext(true, false, () => parseFunctionParams());
   if (!parseArrow()) {
     return false;
   }
-  parseArrowExpression(startTokenIndex);
+  parseArrowExpression(startTokenIndex, true, false);
   return true;
 }
 

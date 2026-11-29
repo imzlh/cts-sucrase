@@ -2,19 +2,44 @@ import type {HelperManager} from "../HelperManager";
 import type {Options, SucraseContext, TransformFeatureFlags} from "../index";
 import type NameManager from "../NameManager";
 import type {Token} from "../parser/tokenizer";
+import type {Scope} from "../parser/tokenizer/state";
 import {ContextualKeyword} from "../parser/tokenizer/keywords";
 import {TokenType as tt} from "../parser/tokenizer/types";
 import type TokenProcessor from "../TokenProcessor";
+import type {MappedCode} from "../TokenProcessor";
+import type {DecoratedClass, DecoratedElement} from "../parser/decorators";
+import {transformDecoratorClass} from "../util/decoratorClassTransformer";
+import {getDecoratorClassNamePlan} from "../util/decoratorClassName";
+import {
+  createDecoratorExpressionLiftingAnchors,
+  emitDecoratorExpressionAnchor,
+  type DecoratorExpressionAnchor,
+  type DecoratorExpressionLiftingEmitter,
+} from "../util/decoratorExpressionLifting";
+import {emitDecoratorHelperCode, type DecoratorHelperName} from "../util/decoratorHelpers";
+import {findStaticInitializerDirectEval} from "../util/decoratorStaticEval";
 import getClassInfo, {type ClassInfo} from "../util/getClassInfo";
 import ESMImportTransformer from "./ESMImportTransformer";
 import FlowTransformer from "./FlowTransformer";
 import JSXTransformer from "./JSXTransformer";
 import ReactDisplayNameTransformer from "./ReactDisplayNameTransformer";
 import TypeScriptTransformer from "./TypeScriptTransformer";
+import {
+  createDecoratorLoweringPlans,
+  unsupportedDecoratorLoweringError,
+  type DecoratorLoweringPlan,
+} from "../util/decoratorLowering";
+import type {DecoratorLoweringPlans} from "../util/decoratorLowering";
 
 export interface RootTransformerResult {
   code: string;
   mappings: Int32Array | null;
+}
+
+interface DecoratorFieldNameCapture {
+  element: DecoratedElement;
+  index: number;
+  site: string;
 }
 
 export default class RootTransformer {
@@ -27,15 +52,71 @@ export default class RootTransformer {
   private tokens: TokenProcessor;
   private generatedVariables: Array<string> | null = null;
   private helperManager: HelperManager;
+  private decoratorLoweringPlans: DecoratorLoweringPlans;
+  private preserveDecorators: boolean;
+  private decoratorHelpers: Partial<Record<DecoratorHelperName, string>> = {};
+  private decoratorExpressionAnchors = new Map<number, DecoratorExpressionAnchor>();
+  private activeDecoratorAnchors = new Set<number>();
+  private decoratorSuffixBoundary: number | null = null;
+  private decoratorFieldNameCodes = new Map<number, string>();
+  private decoratorNameCodes = new Map<number, string>();
+  private decoratorNameCaptures = new Map<number, {endToken: number; site: string}>();
+  private decoratorNameCaptureEnds = new Map<number, string>();
+  private classes: Array<DecoratedClass>;
+  private scopes: Array<Scope>;
+  private ordinaryDecoratorFieldNames = new Map<number, Array<DecoratorFieldNameCapture>>();
 
   constructor(
     sucraseContext: SucraseContext,
     flags: TransformFeatureFlags,
     options: Options,
+    preserveDecorators = false,
   ) {
     this.nameManager = sucraseContext.nameManager;
     this.helperManager = sucraseContext.helperManager;
     this.tokens = sucraseContext.tokenProcessor;
+    this.classes = sucraseContext.classes;
+    this.scopes = sucraseContext.scopes;
+    this.decoratorLoweringPlans = createDecoratorLoweringPlans(sucraseContext.decoratedClasses);
+    this.preserveDecorators = preserveDecorators;
+    if (!preserveDecorators) {
+      this.decoratorExpressionAnchors = createDecoratorExpressionLiftingAnchors(
+        this.tokens.tokens,
+        sucraseContext.expressionOwners,
+        sucraseContext.decoratedClasses.filter((info) => info.isExpression).map((info) => ({
+          startToken: info.statementStartToken,
+          endToken: info.classEndToken,
+        })),
+        this.tokens.code,
+      );
+      const namedClasses = new Set(sucraseContext.decoratedClasses);
+      for (const info of namedClasses) {
+        const name = info.nameContext;
+        if (info.nameToken !== null || name?.kind !== "property" || !name.isClassField ||
+          this.tokens.tokens[name.startToken].type !== tt.bracketL) continue;
+        for (const outer of this.classes) {
+          const element = outer.elements.find((member) =>
+            member.keyStartToken === name.startToken && member.keyEndToken === name.endToken);
+          if (element === undefined || this.decoratorLoweringPlans.byClassToken.has(outer.classToken)) continue;
+          const fields = this.ordinaryDecoratorFieldNames.get(outer.classToken) ?? [];
+          if (!fields.some((field) => field.element === element)) {
+            fields.push({element, index: fields.length, site: this.nameManager.claimFreeName("_decoratorFieldName")});
+            this.ordinaryDecoratorFieldNames.set(outer.classToken, fields);
+          }
+          if (outer.nameToken === null) namedClasses.add(outer);
+          break;
+        }
+      }
+      for (const info of namedClasses) {
+        const namePlan = getDecoratorClassNamePlan(this.tokens.code, this.tokens.tokens, info);
+        if (namePlan.kind !== "computed" || namePlan.isClassField) continue;
+        const site = this.nameManager.claimFreeName("_decoratorName");
+        this.decoratorNameCaptures.set(namePlan.startToken, {endToken: namePlan.endToken, site});
+        this.decoratorNameCaptureEnds.set(namePlan.endToken, site);
+        this.decoratorNameCodes.set(info.classToken,
+          `${this.decoratorHelper("_takeDecoratorName")}(${JSON.stringify(site)})`);
+      }
+    }
     const isJSXTransformEnabled = flags.isJSXEnabled;
     const isTypeScriptTransformEnabled = flags.isTypeScriptEnabled;
     const isFlowTransformEnabled = flags.isFlowEnabled;
@@ -87,6 +168,9 @@ export default class RootTransformer {
       prefix += this.jsxTransformer.getPrefixCode();
     }
     prefix += this.helperManager.emitHelpers();
+    if (Object.keys(this.decoratorHelpers).length > 0) {
+      prefix += emitDecoratorHelperCode(this.decoratorHelpers);
+    }
     const generatedVariables = this.generatedVariables;
     if (generatedVariables !== null) {
       for (let i = 0; i < generatedVariables.length; i++) {
@@ -143,8 +227,26 @@ export default class RootTransformer {
 
   processToken(): void {
     const tokenList = this.tokens.tokens;
-    const token = tokenList[this.tokens.currentIndex()];
+    const tokenIndex = this.tokens.currentIndex();
+    this.flushDecoratorSuffixes(tokenIndex);
+    const token = tokenList[tokenIndex];
     const tokenType = token.type;
+    const nameCapture = this.decoratorNameCaptures.get(tokenIndex);
+    if (nameCapture !== undefined) {
+      this.tokens.appendCode(`${this.decoratorHelper("_captureDecoratorName")}((`);
+    }
+    const anchor = this.decoratorExpressionAnchors.get(tokenIndex);
+    if (anchor !== undefined && !this.activeDecoratorAnchors.has(tokenIndex)) {
+      this.processDecoratorExpressionAnchor(anchor);
+      return;
+    }
+    if (!this.preserveDecorators) {
+      const decoratorPlan = this.decoratorLoweringPlans.byStartToken.get(this.tokens.currentIndex());
+      if (decoratorPlan !== undefined) {
+        this.processDecoratedClass(decoratorPlan);
+        return;
+      }
+    }
     if (tokenType === tt._class) {
       this.processClass();
       return;
@@ -186,13 +288,28 @@ export default class RootTransformer {
   }
 
   processClass(): void {
+    const decoratorPlan = this.decoratorLoweringPlans.byClassToken.get(this.tokens.currentIndex());
+    if (decoratorPlan !== undefined) {
+      if (!this.preserveDecorators) {
+        this.processDecoratedClass(decoratorPlan);
+        return;
+      }
+      this.processPreservedDecoratedClass();
+      return;
+    }
     const classInfo = getClassInfo(this, this.tokens, this.nameManager, true);
-
+    const classRecord = this.classes.find((info) => info.classToken === this.tokens.currentIndex());
+    const fieldNames = this.ordinaryDecoratorFieldNames.get(this.tokens.currentIndex());
+    const namePlan = classRecord === undefined
+      ? null
+      : getDecoratorClassNamePlan(this.tokens.code, this.tokens.tokens, classRecord);
     const needsCommaExpression =
       (classInfo.headerInfo.isExpression || !classInfo.headerInfo.className) &&
       classInfo.staticInitializerNames.length + classInfo.instanceInitializerNames.length > 0;
 
     let className = classInfo.headerInfo.className;
+    const needsInternalName = fieldNames !== undefined && className === null;
+    if (needsInternalName) className = this.nameManager.claimFreeName("_class");
     if (needsCommaExpression) {
       className = this.nameManager.claimFreeName("_class");
       const generatedVariables = this.generatedVariables ??= [];
@@ -207,12 +324,25 @@ export default class RootTransformer {
       throw new Error("Expected class to have a context ID.");
     }
     this.tokens.copyExpectedToken(tt._class);
+    if (needsInternalName) this.tokens.appendCode(` ${className}`);
     while (tokenList[this.tokens.currentIndex()].type !== tt.braceL ||
            tokenList[this.tokens.currentIndex()].contextId !== contextId) {
       this.processToken();
     }
 
-    this.processClassBody(classInfo, className);
+    let classPrefix = "";
+    if (fieldNames !== undefined) {
+      classPrefix = `static{${this.decoratorHelper("_registerDecoratorClass")}(this);`;
+      if (needsInternalName && classRecord !== undefined) {
+        const nameCode = this.decoratorFieldNameCodes.get(classRecord.classToken) ??
+          this.decoratorNameCodes.get(classRecord.classToken) ??
+          (namePlan?.kind === "static" ? namePlan.nameCode : '""');
+        const forceComputedName = namePlan?.kind === "computed";
+        classPrefix += `${this.decoratorHelper("_setAnonymousDecoratorClassName")}(this,${nameCode},${forceComputedName});`;
+      }
+      classPrefix += "}";
+    }
+    this.processClassBody(classInfo, className, classPrefix, fieldNames);
 
     if (needsCommaExpression) {
       let staticInitializerCode = "";
@@ -229,9 +359,197 @@ export default class RootTransformer {
       }
       this.tokens.appendCode(staticInitializerCode);
     }
+
   }
 
-  processClassBody(classInfo: ClassInfo, className: string | null): void {
+  private decoratorHelper(name: DecoratorHelperName): string {
+    return this.decoratorHelpers[name] ??=
+      this.nameManager.claimFreeName(name);
+  }
+
+  private captureTransformedCode(startToken: number, endToken: number): MappedCode {
+    const boundary = this.decoratorSuffixBoundary;
+    this.decoratorSuffixBoundary = null;
+    try {
+      return this.tokens.captureCode(startToken, endToken, () => {
+        while (this.tokens.currentIndex() < endToken) this.processToken();
+        this.flushDecoratorSuffixes(endToken);
+      });
+    } finally {
+      this.decoratorSuffixBoundary = boundary;
+    }
+  }
+
+  private flushDecoratorSuffixes(boundary: number): void {
+    if (this.decoratorSuffixBoundary === boundary) return;
+    const nameSite = this.decoratorNameCaptureEnds.get(boundary);
+    if (nameSite !== undefined) this.tokens.appendCode(`),${JSON.stringify(nameSite)})`);
+    this.decoratorSuffixBoundary = boundary;
+  }
+
+  private withDecoratorFieldNameScope<Value>(
+    element: DecoratedElement,
+    keyCode: string,
+    process: () => Value,
+  ): Value {
+    const savedNames = this.decoratorFieldNameCodes;
+    this.decoratorFieldNameCodes = new Map(savedNames);
+    for (const classInfo of this.classes) {
+      const name = classInfo.nameContext;
+      if (name?.kind === "property" && name.isClassField &&
+        name.startToken === element.keyStartToken && name.endToken === element.keyEndToken) {
+        this.decoratorFieldNameCodes.set(classInfo.classToken, keyCode);
+      }
+    }
+    try {
+      return process();
+    } finally {
+      this.decoratorFieldNameCodes = savedNames;
+    }
+  }
+
+  private processDecoratorExpressionAnchor(anchor: DecoratorExpressionAnchor): void {
+    this.activeDecoratorAnchors.add(anchor.startToken);
+    let fragments: Array<string | MappedCode>;
+    try {
+      const emitter: DecoratorExpressionLiftingEmitter<MappedCode> = {
+        capture: (start, end) => this.captureTransformedCode(start, end),
+        tokenText: (index) => this.tokens.rawCodeForToken(this.tokens.tokens[index]),
+        claimName: (hint) => this.nameManager.claimFreeName(hint),
+        emitTarget: (target, resultName) => {
+          const plan = this.decoratorLoweringPlans.byStartToken.get(target.startToken);
+          if (plan === undefined) throw new Error("Missing decorated class expression target.");
+          return this.decoratedClassCode(plan, resultName);
+        },
+        invoke: (callee, receiver, args) => {
+          const output: Array<string | MappedCode> = [
+            `${this.decoratorHelper("_applyDecorator")}(`, ...callee, ",", ...receiver, ",[",
+          ];
+          for (let index = 0; index < args.length; index++) {
+            if (index > 0) output.push(",");
+            output.push(...args[index]);
+          }
+          output.push("])");
+          return output;
+        },
+        invokeArray: (callee, receiver, args) => [
+          `${this.decoratorHelper("_applyDecorator")}(`, ...callee, ",", ...receiver, ",", ...args, ")",
+        ],
+        constructArray: (callee, args) => [
+          `${this.decoratorHelper("_constructDecorator")}(`, ...callee, ",", ...args, ")",
+        ],
+        appendArguments: (target, values) => [
+          `${this.decoratorHelper("_appendDecoratorArguments")}(`, ...target, ",", ...values, ")",
+        ],
+        toPropertyKey: (value) => [
+          `${this.decoratorHelper("_toDecoratorPropertyKey")}(`, ...value, ")",
+        ],
+        directEval: (args) => ["eval(", ...args.flatMap((argument, index) =>
+          index === 0 ? argument : [",", ...argument],
+        ), ")"],
+      };
+      fragments = emitDecoratorExpressionAnchor(anchor, emitter);
+    } finally {
+      this.activeDecoratorAnchors.delete(anchor.startToken);
+    }
+    this.tokens.removeInitialToken();
+    while (this.tokens.currentIndex() < anchor.endToken) this.tokens.removeToken();
+    for (const fragment of fragments) {
+      if (typeof fragment === "string") this.tokens.appendCode(fragment);
+      else this.tokens.appendMappedCode(fragment);
+    }
+  }
+
+  private decoratedClassCode(
+    plan: DecoratorLoweringPlan,
+    resultName?: string,
+  ): Array<string | MappedCode> {
+    const info = plan.decoratedClass;
+    if (info.isDeclare) {
+      return [];
+    }
+    const staticEval = findStaticInitializerDirectEval(
+      this.tokens.code, this.tokens.tokens, this.scopes, this.classes, info,
+    );
+    if (staticEval !== null) {
+      throw unsupportedDecoratorLoweringError(plan,
+        `direct eval in a static initializer at offset ${this.tokens.tokens[staticEval].start} is unsupported`);
+    }
+    for (const member of plan.decoratedElements) {
+      if (member.element.kind === "constructor" || member.element.kind === "static-block" ||
+        member.element.kind === "invalid") {
+        const record = member.decorators[0];
+        const target = member.element.kind === "static-block" ? "a static block" : "a constructor";
+        const error = new SyntaxError(`Standard decorators cannot decorate ${target}.`) as
+          SyntaxError & {pos: number; loc: {line: number; column: number}};
+        const before = this.tokens.code.slice(0, record.start);
+        const lines = before.split(/\r\n|\r|\n/);
+        error.pos = record.start;
+        error.loc = {line: lines.length, column: lines[lines.length - 1].length};
+        error.message += ` (${error.loc.line}:${error.loc.column + 1})`;
+        throw error;
+      }
+    }
+    let constructorInfo: ClassInfo | null = null;
+    if (plan.elements.some(({element}) => element.kind === "constructor" && element.hasParameterProperties)) {
+      this.tokens.captureCode(info.classToken, info.classEndToken, () => {
+        constructorInfo = getClassInfo(this, this.tokens, this.nameManager, true);
+        while (this.tokens.currentIndex() < info.classEndToken) this.tokens.nextToken();
+      });
+    }
+    const namePlan = getDecoratorClassNamePlan(this.tokens.code, this.tokens.tokens, info);
+    return transformDecoratorClass(plan, {
+      tokens: this.tokens,
+      nameManager: this.nameManager,
+      helper: (name) => this.decoratorHelper(name),
+      capture: (start, end) => this.captureTransformedCode(start, end),
+      fieldNameScope: (element, keyCode, process) =>
+        this.withDecoratorFieldNameScope(element, keyCode, process),
+      classNameCode: () => this.decoratorFieldNameCodes.get(info.classToken) ??
+        this.decoratorNameCodes.get(info.classToken) ??
+        (namePlan.kind === "static" ? namePlan.nameCode : '""'),
+    }, constructorInfo, resultName);
+  }
+
+  private processDecoratedClass(plan: DecoratorLoweringPlan): void {
+    const info = plan.decoratedClass;
+    const startToken = this.tokens.currentIndex();
+    const fragments = this.decoratedClassCode(plan);
+    this.tokens.removeInitialToken();
+    while (this.tokens.currentIndex() < info.statementEndToken) this.tokens.removeToken();
+    for (const fragment of fragments) {
+      if (typeof fragment === "string") this.tokens.appendCode(fragment);
+      else this.tokens.appendMappedCode(fragment);
+    }
+    if (startToken >= info.statementEndToken) {
+      throw unsupportedDecoratorLoweringError(plan, "invalid decorated class token range");
+    }
+  }
+
+  private processPreservedDecoratedClass(): void {
+    const tokenList = this.tokens.tokens;
+    const classToken = tokenList[this.tokens.currentIndex()];
+    const classInfo = getClassInfo(this, this.tokens, this.nameManager, true);
+    const classContextId = classToken.contextId;
+    if (classContextId == null) {
+      throw new Error("Expected class to have a context ID.");
+    }
+    this.tokens.copyExpectedToken(tt._class);
+    while (
+      tokenList[this.tokens.currentIndex()].type !== tt.braceL ||
+      tokenList[this.tokens.currentIndex()].contextId !== classContextId
+    ) {
+      this.processToken();
+    }
+    this.processClassBody(classInfo, classInfo.headerInfo.className);
+  }
+
+  processClassBody(
+    classInfo: ClassInfo,
+    className: string | null,
+    classPrefix = "",
+    fieldNames: Array<DecoratorFieldNameCapture> = [],
+  ): void {
     const {
       headerInfo,
       constructorInsertPos,
@@ -250,6 +568,7 @@ export default class RootTransformer {
       throw new Error("Expected non-null context ID on class.");
     }
     this.tokens.copyExpectedToken(tt.braceL);
+    this.tokens.appendCode(classPrefix);
 
     const needsConstructorInit =
       constructorInitializerStatements.length + instanceInitializerNames.length > 0;
@@ -272,6 +591,24 @@ export default class RootTransformer {
 
     while (tokenList[this.tokens.currentIndex()].type !== tt.braceR ||
            tokenList[this.tokens.currentIndex()].contextId !== classContextId) {
+      const fieldName = fieldNames.find((field) => field.element.startToken === this.tokens.currentIndex());
+      if (fieldName !== undefined) {
+        const {element, index, site} = fieldName;
+        const keyStart = element.keyExpressionStartToken!;
+        const keyEnd = element.keyExpressionEndToken!;
+        const key = this.captureTransformedCode(keyStart, keyEnd);
+        this.tokens.appendCode(`static [${this.decoratorHelper("_captureDecoratorFieldName")}(${this.decoratorHelper("_captureDecoratorName")}((`);
+        this.tokens.appendMappedCode(key);
+        this.tokens.appendCode(`),${JSON.stringify(site)},${element.isStatic}),${index})](){} `);
+        const keyCode = `${this.decoratorHelper("_getDecoratorFieldName")}(${className},${index})`;
+        this.withDecoratorFieldNameScope(element, keyCode, () => {
+          while (this.tokens.currentIndex() < keyStart) this.processToken();
+          while (this.tokens.currentIndex() < keyEnd) this.tokens.removeToken();
+          this.tokens.appendCode(`${this.decoratorHelper("_takeDecoratorName")}(${JSON.stringify(site)})`);
+          while (this.tokens.currentIndex() < element.endToken) this.processToken();
+        });
+        continue;
+      }
       // A stripped `!`/type annotation left this position as the boundary of a bare
       // no-initializer field (see getClassInfo's typeOnlyFieldEnds). Insert the real
       // terminator here, before whatever token comes next gets processed, so the field

@@ -1,0 +1,8 @@
+{
+  "name": "sucrase-decorator-tests",
+  "private": true,
+  "devDependencies": {
+    "esbuild": "0.24.2",
+    "typescript-5.9-oracle": "npm:typescript@5.9.3"
+  }
+}

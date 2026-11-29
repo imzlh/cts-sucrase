@@ -329,6 +329,7 @@ function restoreLookaheadState(
   state.inDisallowConditionalTypesContext = inDisallowConditionalTypesContext;
   state.tokens.length = tokensLength;
   state.scopes.length = scopesLength;
+  state.truncateDecoratedClasses(tokensLength);
   state.pos = pos;
   state.type = type;
   state.contextualKeyword = contextualKeyword;

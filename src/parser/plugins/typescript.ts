@@ -13,7 +13,8 @@ import {
 } from "../tokenizer/index";
 import {ContextualKeyword} from "../tokenizer/keywords";
 import {TokenType, TokenType as tt} from "../tokenizer/types";
-import {isJSXEnabled, state} from "../traverser/base";
+import type {DecoratorRecord} from "../decorators";
+import {isJSXEnabled, state, withFunctionContext, withFunctionParametersContext} from "../traverser/base";
 import {
   atPossibleAsync,
   baseParseMaybeAssign,
@@ -107,6 +108,7 @@ function tsNextTokenCanFollowModifier(): boolean {
     state.noAnonFunctionType = noAnonFunctionType;
     state.inDisallowConditionalTypesContext = inDisallowConditionalTypesContext;
     state.tokens.length = tokensLength;
+    state.truncateDecoratedClasses(tokensLength);
     state.scopes.length = scopesLength;
     state.pos = pos;
     state.type = type;
@@ -358,6 +360,7 @@ function tsIsUnambiguouslyIndexSignature(): boolean {
   state.noAnonFunctionType = noAnonFunctionType;
   state.inDisallowConditionalTypesContext = inDisallowConditionalTypesContext;
   state.tokens.length = tokensLength;
+  state.truncateDecoratedClasses(tokensLength);
   state.scopes.length = scopesLength;
   state.pos = pos;
   state.type = type;
@@ -464,6 +467,7 @@ function tsLookaheadIsStartOfMappedType(): boolean {
   state.noAnonFunctionType = noAnonFunctionType;
   state.inDisallowConditionalTypesContext = inDisallowConditionalTypesContext;
   state.tokens.length = tokensLength;
+  state.truncateDecoratedClasses(tokensLength);
   state.scopes.length = scopesLength;
   state.pos = pos;
   state.type = type;
@@ -695,6 +699,7 @@ function tsParseInferType(): void {
       state.noAnonFunctionType = noAnonFunctionType;
       state.inDisallowConditionalTypesContext = inDisallowConditionalTypesContext;
       state.tokens.length = tokensLength;
+      state.truncateDecoratedClasses(tokensLength);
       state.scopes.length = scopesLength;
       state.pos = pos;
       state.type = type;
@@ -795,6 +800,7 @@ function tsLookaheadIsUnambiguouslyStartOfFunctionType(): boolean {
   state.noAnonFunctionType = noAnonFunctionType;
   state.inDisallowConditionalTypesContext = inDisallowConditionalTypesContext;
   state.tokens.length = tokensLength;
+  state.truncateDecoratedClasses(tokensLength);
   state.scopes.length = scopesLength;
   state.pos = pos;
   state.type = type;
@@ -903,6 +909,7 @@ function tsParseTypePredicateOrAssertsPrefix(): boolean {
       state.noAnonFunctionType = noAnonFunctionType;
       state.inDisallowConditionalTypesContext = inDisallowConditionalTypesContext;
       state.tokens.length = tokensLength;
+      state.truncateDecoratedClasses(tokensLength);
       state.scopes.length = scopesLength;
       state.pos = pos;
       state.type = type;
@@ -927,6 +934,7 @@ function tsParseTypePredicateOrAssertsPrefix(): boolean {
       state.noAnonFunctionType = noAnonFunctionType;
       state.inDisallowConditionalTypesContext = inDisallowConditionalTypesContext;
       state.tokens.length = tokensLength;
+      state.truncateDecoratedClasses(tokensLength);
       state.scopes.length = scopesLength;
       state.pos = pos;
       state.type = type;
@@ -1133,6 +1141,7 @@ function tsTryParseDeclare(): boolean {
   if (isLineTerminator()) {
     return false;
   }
+  const declareTokenIndex = state.tokens.length - 1;
   switch (state.type) {
     case tt._function: {
       const oldIsType = pushTypeContext(1);
@@ -1146,7 +1155,7 @@ function tsTryParseDeclare(): boolean {
     }
     case tt._class: {
       const oldIsType = pushTypeContext(1);
-      parseClass(/* isStatement */ true, /* optionalId */ false);
+      parseClass(true, false, [], false, false, declareTokenIndex, null, null, declareTokenIndex);
       popTypeContext(oldIsType);
       return true;
     }
@@ -1178,7 +1187,7 @@ function tsTryParseDeclare(): boolean {
         tsParseAmbientExternalModuleDeclaration();
         matched = true;
       } else {
-        matched = tsParseDeclaration(contextualKeyword, /* isBeforeToken */ true);
+        matched = tsParseDeclaration(contextualKeyword, /* isBeforeToken */ true, null, declareTokenIndex);
       }
       popTypeContext(oldIsType);
       return matched;
@@ -1190,8 +1199,16 @@ function tsTryParseDeclare(): boolean {
 
 // Note: this won't be called unless the keyword is allowed in `shouldParseExportDeclaration`.
 // Returns true if it matched a declaration.
-function tsTryParseExportDeclaration(): boolean {
-  return tsParseDeclaration(state.contextualKeyword, /* isBeforeToken */ true);
+function tsTryParseExportDeclaration(
+  exportToken: number | null = null,
+  statementStartToken: number | null = null,
+): boolean {
+  return tsParseDeclaration(
+    state.contextualKeyword,
+    /* isBeforeToken */ true,
+    exportToken,
+    statementStartToken,
+  );
 }
 
 // Returns true if it matched a statement.
@@ -1199,11 +1216,13 @@ function tsParseExpressionStatement(contextualKeyword: ContextualKeyword): boole
   switch (contextualKeyword) {
     case ContextualKeyword._declare: {
       const declareTokenIndex = state.tokens.length - 1;
+      const previousTokenType = state.tokens[declareTokenIndex].type;
+      state.tokens[declareTokenIndex].type = tt._declare;
       const matched = tsTryParseDeclare();
       if (matched) {
-        state.tokens[declareTokenIndex].type = tt._declare;
         return true;
       }
+      state.tokens[declareTokenIndex].type = previousTokenType;
       break;
     }
     case ContextualKeyword._global:
@@ -1233,12 +1252,26 @@ function tsParseExpressionStatement(contextualKeyword: ContextualKeyword): boole
  *
  * Returns true if it matched a declaration.
  */
-function tsParseDeclaration(contextualKeyword: ContextualKeyword, isBeforeToken: boolean): boolean {
+function tsParseDeclaration(
+  contextualKeyword: ContextualKeyword,
+  isBeforeToken: boolean,
+  exportToken: number | null = null,
+  statementStartToken: number | null = null,
+): boolean {
   switch (contextualKeyword) {
     case ContextualKeyword._abstract:
       if (tsCheckLineTerminator(isBeforeToken) && match(tt._class)) {
         state.tokens[state.tokens.length - 1].type = tt._abstract;
-        parseClass(/* isStatement */ true, /* optionalId */ false);
+        parseClass(
+          /* isStatement */ true,
+          /* optionalId */ false,
+          [],
+          exportToken !== null,
+          false,
+          statementStartToken,
+          exportToken,
+          null,
+        );
         return true;
       }
       break;
@@ -1331,7 +1364,7 @@ function tsTryParseGenericAsyncArrowFunction(): boolean {
   const error = state.error;
 
   tsParseTypeParameters();
-  parseFunctionParams();
+  withFunctionParametersContext(true, false, () => parseFunctionParams());
   tsTryParseTypeOrTypePredicateAnnotation();
   expect(tt.arrow);
 
@@ -1340,6 +1373,7 @@ function tsTryParseGenericAsyncArrowFunction(): boolean {
     state.noAnonFunctionType = noAnonFunctionType;
     state.inDisallowConditionalTypesContext = inDisallowConditionalTypesContext;
     state.tokens.length = tokensLength;
+    state.truncateDecoratedClasses(tokensLength);
     state.scopes.length = scopesLength;
     state.pos = pos;
     state.type = type;
@@ -1352,7 +1386,7 @@ function tsTryParseGenericAsyncArrowFunction(): boolean {
     return false;
   }
 
-  parseFunctionBody(true);
+  withFunctionContext(true, false, () => parseFunctionBody(true));
   return true;
 }
 
@@ -1421,7 +1455,7 @@ export function tsIsDeclarationStart(): boolean {
 // OVERRIDES
 // ======================================================
 
-export function tsParseFunctionBodyAndFinish(functionStart: number, funcContextId: number): void {
+export function tsParseFunctionBodyAndFinish(functionStart: number, funcContextId: number): number | null {
   // For arrow functions, `parseArrow` handles the return type itself.
   if (match(tt.colon)) {
     tsParseTypeOrTypePredicateAnnotation(tt.colon);
@@ -1442,10 +1476,12 @@ export function tsParseFunctionBodyAndFinish(functionStart: number, funcContextI
       state.tokens[i].isType = true;
       i--;
     }
-    return;
+    return null;
   }
 
+  const bodyStartToken = state.tokens.length;
   parseFunctionBody(false, funcContextId);
+  return bodyStartToken;
 }
 
 export function tsParseSubscript(
@@ -1512,6 +1548,7 @@ export function tsParseSubscript(
       state.noAnonFunctionType = noAnonFunctionType;
       state.inDisallowConditionalTypesContext = inDisallowConditionalTypesContext;
       state.tokens.length = tokensLength;
+      state.truncateDecoratedClasses(tokensLength);
       state.scopes.length = scopesLength;
       state.pos = pos;
       state.type = type;
@@ -1651,11 +1688,16 @@ export function tsParseExportSpecifier(): void {
   state.tokens[state.tokens.length - 1].isType = true;
 }
 
-export function tsTryParseExportDefaultExpression(): boolean {
+export function tsTryParseExportDefaultExpression(
+  decorators: Array<DecoratorRecord> = [],
+  exportToken: number | null = null,
+  statementStartToken: number | null = null,
+  defaultToken: number | null = null,
+): boolean {
   if (isContextual(ContextualKeyword._abstract) && lookaheadType() === tt._class) {
     state.type = tt._abstract;
     next(); // Skip "abstract"
-    parseClass(true, true);
+    parseClass(true, true, decorators, true, true, statementStartToken, exportToken, defaultToken);
     return true;
   }
   if (isContextual(ContextualKeyword._interface)) {
@@ -1714,37 +1756,61 @@ export function tsParseIdentifierStatement(contextualKeyword: ContextualKeyword)
   }
 }
 
-export function tsParseExportDeclaration(): void {
+export function tsParseExportDeclaration(
+  decorators: Array<DecoratorRecord> = [],
+  exportToken: number | null = null,
+  statementStartToken: number | null = null,
+): void {
+  if (decorators.length > 0) {
+    parseStatement(true, true, false, decorators, exportToken, statementStartToken);
+    return;
+  }
+
   // "export declare" is equivalent to just "export".
   const isDeclare = eatContextual(ContextualKeyword._declare);
   if (isDeclare) {
     state.tokens[state.tokens.length - 1].type = tt._declare;
+    if (match(tt.at)) {
+      unexpected();
+      return;
+    }
+  }
+
+  if (
+    match(tt.name) &&
+    state.contextualKeyword === ContextualKeyword._abstract &&
+    lookaheadType() === tt.at
+  ) {
+    unexpected();
+    return;
   }
 
   let matchedDeclaration = false;
   if (match(tt.name)) {
     if (isDeclare) {
       const oldIsType = pushTypeContext(2);
-      matchedDeclaration = tsTryParseExportDeclaration();
+      matchedDeclaration = tsTryParseExportDeclaration(exportToken, statementStartToken);
       popTypeContext(oldIsType);
     } else {
-      matchedDeclaration = tsTryParseExportDeclaration();
+      matchedDeclaration = tsTryParseExportDeclaration(exportToken, statementStartToken);
     }
   }
   if (!matchedDeclaration) {
     if (isDeclare) {
       const oldIsType = pushTypeContext(2);
-      parseStatement(true);
+      parseStatement(true, true, false, decorators, exportToken, statementStartToken);
       popTypeContext(oldIsType);
     } else {
-      parseStatement(true);
+      parseStatement(true, true, false, decorators, exportToken, statementStartToken);
     }
   }
 }
 
-export function tsAfterParseClassSuper(hasSuper: boolean): void {
+export function tsAfterParseClassSuper(hasSuper: boolean): number | null {
+  let typeArgumentEndToken: number | null = null;
   if (hasSuper && (match(tt.lessThan) || match(tt.bitShiftL))) {
     tsParseTypeArgumentsWithPossibleBitshift();
+    typeArgumentEndToken = state.tokens.length;
   }
   if (eatContextual(ContextualKeyword._implements)) {
     state.tokens[state.tokens.length - 1].type = tt._implements;
@@ -1752,6 +1818,7 @@ export function tsAfterParseClassSuper(hasSuper: boolean): void {
     tsParseHeritageClause();
     popTypeContext(oldIsType);
   }
+  return typeArgumentEndToken;
 }
 
 export function tsStartParseObjPropValue(): void {
@@ -1814,6 +1881,7 @@ export function tsParseMaybeAssignWithJSX(noIn: boolean, isWithinParens: boolean
     state.noAnonFunctionType = noAnonFunctionType;
     state.inDisallowConditionalTypesContext = inDisallowConditionalTypesContext;
     state.tokens.length = tokensLength;
+    state.truncateDecoratedClasses(tokensLength);
     state.scopes.length = scopesLength;
     state.pos = pos;
     state.type = type;
@@ -1868,6 +1936,7 @@ export function tsParseMaybeAssignWithoutJSX(noIn: boolean, isWithinParens: bool
     state.noAnonFunctionType = noAnonFunctionType;
     state.inDisallowConditionalTypesContext = inDisallowConditionalTypesContext;
     state.tokens.length = tokensLength;
+    state.truncateDecoratedClasses(tokensLength);
     state.scopes.length = scopesLength;
     state.pos = pos;
     state.type = type;
@@ -1914,6 +1983,7 @@ export function tsParseArrow(): boolean {
       state.noAnonFunctionType = noAnonFunctionType;
       state.inDisallowConditionalTypesContext = inDisallowConditionalTypesContext;
       state.tokens.length = tokensLength;
+      state.truncateDecoratedClasses(tokensLength);
       state.scopes.length = scopesLength;
       state.pos = pos;
       state.type = type;
@@ -1936,9 +2006,18 @@ export function tsParseAssignableListItemTypes(): void {
   popTypeContext(oldIsType);
 }
 
-export function tsParseMaybeDecoratorArguments(): void {
-  if (match(tt.lessThan) || match(tt.bitShiftL)) {
+export function tsParseMaybeDecoratorArguments(startTokenIndex: number): void {
+  const hasTypeArguments = match(tt.lessThan) || match(tt.bitShiftL);
+  if (hasTypeArguments) {
     tsParseTypeArgumentsWithPossibleBitshift();
+    if (
+      !match(tt.parenL) &&
+      !match(tt.backQuote) &&
+      !(match(tt.questionDot) && [tt.parenL, tt.lessThan, tt.bracketL].includes(lookaheadType()))
+    ) {
+      unexpected("Decorator type arguments must be followed by a call.");
+      return;
+    }
   }
-  baseParseMaybeDecoratorArguments();
+  baseParseMaybeDecoratorArguments(startTokenIndex);
 }

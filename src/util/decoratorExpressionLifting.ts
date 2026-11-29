@@ -36,6 +36,8 @@ export interface DecoratorExpressionOwner extends DecoratorExpressionRange {
   bodyStartToken?: number;
   bodyEndToken?: number;
   isSingleStatementBody?: boolean;
+  awaitContext?: boolean;
+  yieldContext?: boolean;
 }
 
 interface DecoratorVariablePart extends DecoratorExpressionRange {
@@ -104,10 +106,11 @@ export function createDecoratorExpressionLiftingAnchors(
   tokens: ReadonlyArray<Token>,
   owners: ReadonlyArray<DecoratorExpressionOwner>,
   targets: ReadonlyArray<DecoratorExpressionRange>,
+  source: string,
 ): Map<number, DecoratorExpressionAnchor> {
   const supported = new Set([
     "expression-statement", "return", "throw", "variable-initializer", "arrow-body",
-    "if-test", "while-test", "class-field",
+    "if-test", "while-test", "class-field", "class-key", "class-heritage",
   ]);
   const anchors = new Map<number, DecoratorExpressionAnchor>();
   for (const target of targets) {
@@ -117,7 +120,8 @@ export function createDecoratorExpressionLiftingAnchors(
       left.endToken - left.startToken - (right.endToken - right.startToken));
     const owner = candidates[0];
     if (owner === undefined) continue;
-    const usesExpressionRange = owner.kind === "arrow-body" || owner.kind === "class-field";
+    const usesExpressionRange = owner.kind === "arrow-body" || owner.kind === "class-field" ||
+      owner.kind === "class-key" || owner.kind === "class-heritage";
     const startToken = usesExpressionRange ? owner.startToken : owner.statementStartToken;
     const endToken = usesExpressionRange ? owner.endToken : owner.statementEndToken;
     let anchor = anchors.get(startToken);
@@ -153,10 +157,62 @@ export function createDecoratorExpressionLiftingAnchors(
         anchor.plans.push(declaration.plan);
       }
     } else {
+      if (anchor.kind === "class-key" || anchor.kind === "class-heritage") {
+        validateSynchronousClassHeader(tokens, anchor, source);
+      }
       anchor.plans.push(createDecoratorExpressionLiftingPlan(tokens, anchor.owners[0], anchor.targets));
     }
   }
   return anchors;
+}
+
+function validateSynchronousClassHeader(
+  tokens: ReadonlyArray<Token>,
+  anchor: DecoratorExpressionAnchor,
+  source: string,
+): void {
+  const pairs = new Map<number, number>();
+  const stack: Array<number> = [];
+  for (let index = anchor.startToken; index < anchor.endToken; index++) {
+    const type = tokens[index].type;
+    if (type === tt.parenL || type === tt.bracketL || type === tt.braceL || type === tt.dollarBraceL) {
+      stack.push(index);
+    } else if (type === tt.parenR || type === tt.bracketR || type === tt.braceR) {
+      const open = stack.pop();
+      if (open !== undefined) {
+        pairs.set(open, index);
+        pairs.set(index, open);
+      }
+    }
+  }
+  for (let index = anchor.startToken; index < anchor.endToken; index++) {
+    const token = tokens[index];
+    if (token.scopeDepth !== tokens[anchor.startToken].scopeDepth) continue;
+    if (token.type === tt._yield && anchor.owners[0].yieldContext &&
+      token.scopeDepth === tokens[anchor.startToken].scopeDepth &&
+      tokens[index - 1]?.type !== tt.dot && tokens[index - 1]?.type !== tt.questionDot) {
+      throw new DecoratorExpressionLiftingError(index, "yield cannot move into a class-header arrow");
+    }
+    if (anchor.owners[0].awaitContext && token.contextualKeyword === ContextualKeyword._await &&
+      token.identifierRole === null &&
+      tokens[index - 1]?.type !== tt.dot && tokens[index - 1]?.type !== tt.questionDot) {
+      throw new DecoratorExpressionLiftingError(index, "await cannot move into a class-header arrow");
+    }
+    if (token.type !== tt.parenL || token.subscriptStartIndex === null) continue;
+    let calleeStart = token.subscriptStartIndex;
+    let calleeEnd = index;
+    while (tokens[calleeStart]?.type === tt.parenL && pairs.get(calleeStart) === calleeEnd - 1) {
+      calleeStart++;
+      calleeEnd--;
+    }
+    if (calleeEnd !== calleeStart + 1 || tokens[calleeStart]?.type !== tt.name) continue;
+    const callee = tokens[calleeStart];
+    const name = source.slice(callee.start, callee.end).replace(/\\u(?:\{([\da-f]+)\}|([\da-f]{4}))/gi,
+      (_escape, braced, fixed) => String.fromCodePoint(Number.parseInt(braced ?? fixed, 16)));
+    if (name === "eval") {
+      throw new DecoratorExpressionLiftingError(index, "direct eval cannot move into a class-header arrow");
+    }
+  }
 }
 
 function splitVariableParts(
@@ -210,6 +266,9 @@ export function emitDecoratorExpressionAnchor<Fragment>(
     return ["{", ...value.statements, "return (", ...value.expression, ");}"];
   }
   if (anchor.kind === "class-field") {
+    return ["(()=>{", ...value.statements, "return (", ...value.expression, ");})()"];
+  }
+  if (anchor.kind === "class-key" || anchor.kind === "class-heritage") {
     return ["(()=>{", ...value.statements, "return (", ...value.expression, ");})()"];
   }
   if (anchor.kind === "while-test") {
@@ -366,7 +425,8 @@ class ExpressionParser {
       }
     }
     if (first.type === tt._new) {
-      const open = top.find((index) => this.tokens[index].type === tt.parenL);
+      const open = top.find((index) => index > start + 1 &&
+        this.tokens[index].type === tt.parenL && this.pairs.get(index) === end - 1);
       if (open !== undefined && this.pairs.get(open) === end - 1) {
         return this.call("construct", range, start + 1, open);
       }

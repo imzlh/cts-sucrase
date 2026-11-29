@@ -60,6 +60,7 @@ export function transformCnoCode(
   jsxPragma: string,
   jsxFragmentPragma: string,
   keepUnusedImports = false,
+  preserveDecorators = false,
 ): string {
   const flags = isTypeScriptEnabled
     ? isJSXEnabled ? CNO_TSX_FLAGS : CNO_TS_FLAGS
@@ -72,7 +73,7 @@ export function transformCnoCode(
   options.preserveImportAttributes = true;
   try {
     const sucraseContext = getSucraseContext(code, options, flags);
-    const transformer = new RootTransformer(sucraseContext, flags, options);
+    const transformer = new RootTransformer(sucraseContext, flags, options, preserveDecorators);
     return transformer.transform().code;
   } catch (e: any) {
     e.message = `Error transforming ${filePath}: ${e.message}`;

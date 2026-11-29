@@ -14,6 +14,32 @@ export function getNextContextId(): number {
   return nextContextId++;
 }
 
+export function withAwaitYieldContext<T>(awaitContext: boolean, yieldContext: boolean, parse: () => T): T {
+  const previousAwaitContext = state.awaitContext;
+  const previousYieldContext = state.yieldContext;
+  state.awaitContext = awaitContext;
+  state.yieldContext = yieldContext;
+  try {
+    return parse();
+  } finally {
+    state.awaitContext = previousAwaitContext;
+    state.yieldContext = previousYieldContext;
+  }
+}
+
+export function withFunctionContext<T>(isAsync: boolean, isGenerator: boolean, parse: () => T): T {
+  state.functionDepth++;
+  try {
+    return withAwaitYieldContext(isAsync, isGenerator, parse);
+  } finally {
+    state.functionDepth--;
+  }
+}
+
+export function withFunctionParametersContext<T>(isAsync: boolean, isGenerator: boolean, parse: () => T): T {
+  return withAwaitYieldContext(isAsync, isGenerator, parse);
+}
+
 export function restoreParserState(
   potentialArrowAt: number,
   noAnonFunctionType: boolean,
@@ -34,6 +60,7 @@ export function restoreParserState(
   state.inDisallowConditionalTypesContext = inDisallowConditionalTypesContext;
   state.tokens.length = tokensLength;
   state.scopes.length = scopesLength;
+  state.truncateDecoratedClasses(tokensLength);
   state.pos = pos;
   state.type = type;
   state.contextualKeyword = contextualKeyword;

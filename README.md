@@ -108,7 +108,6 @@ These newer JS features are transformed by default:
   `const n = 1_234;`
 * [Optional catch binding](https://github.com/tc39/proposal-optional-catch-binding):
   `try { doThing(); } catch { }`.
-
 If your target runtime supports these features, you can specify
 `disableESTransforms: true` so that Sucrase preserves the syntax rather than
 trying to transform it. Note that transpiled and standard class fields behave
@@ -117,12 +116,15 @@ slightly differently; see the
 for details. If you use TypeScript, you can enable the TypeScript option
 `useDefineForClassFields` to enable error checking related to these differences.
 
+Standard decorators are transformed with Stage 3 semantics, including when
+`disableESTransforms` is enabled. Parameter decorators are not supported.
+
 ### Unsupported syntax
 
 All JS syntax not mentioned above will "pass through" and needs to be supported
 by your JS runtime. For example:
 
-* Decorators, private fields, `throw` expressions, generator arrow functions,
+* Private fields, `throw` expressions, generator arrow functions,
   and `do` expressions are all unsupported in browsers and Node (as of this
   writing), and Sucrase doesn't make an attempt to transpile them.
 * Object rest/spread, async functions, and async iterators are all recent

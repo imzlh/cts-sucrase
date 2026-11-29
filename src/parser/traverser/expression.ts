@@ -18,6 +18,7 @@
 //
 // [opp]: http://en.wikipedia.org/wiki/Operator-precedence_parser
 
+import {getIdentifierName, getStringValue} from "../../util/getLiteralName";
 import {
   flowParseArrow,
   flowParseFunctionBodyAndFinish,
@@ -61,12 +62,16 @@ import {charCodes} from "../util/charcodes";
 import {IS_IDENTIFIER_START} from "../util/identifier";
 import {
   getNextContextId,
+  input,
   isFlowEnabled,
   isJSXEnabled,
   isTypeScriptEnabled,
   restoreParserState,
   state,
+  withFunctionContext,
+  withFunctionParametersContext,
 } from "./base";
+import {recordDecoratorClassName} from "./decoratorName";
 import {
   markPriorBindingIdentifier,
   parseBindingIdentifier,
@@ -147,13 +152,28 @@ export function baseParseMaybeAssign(noIn: boolean, isWithinParens: boolean): bo
     state.potentialArrowAt = state.start;
   }
 
+  const leftStartToken = state.tokens.length;
   const wasArrow = parseMaybeConditional(noIn);
   if (isWithinParens) {
     parseParenItem();
   }
   if (state.type & TokenType.IS_ASSIGN) {
+    const assignmentType = state.type;
+    const assignmentCode = input.slice(state.start, state.end);
+    const leftEndToken = state.tokens.length;
     next();
+    const rightStartToken = state.tokens.length;
     parseMaybeAssign(noIn);
+    if (
+      leftEndToken === leftStartToken + 1 &&
+      state.tokens[leftStartToken].type === tt.name &&
+      (assignmentType === tt.eq ||
+        assignmentCode === "||=" || assignmentCode === "&&=" || assignmentCode === "??=")
+    ) {
+      recordDecoratorClassName(rightStartToken, state.tokens.length, {
+        kind: "identifier", token: leftStartToken,
+      });
+    }
     return false;
   }
   return wasArrow;
@@ -223,6 +243,7 @@ function parseExprOp(startTokenIndex: number, minPrec: number, noIn: boolean): v
     if (prec > minPrec) {
       const op = state.type;
       next();
+      const operatorTokenIndex = state.tokens.length - 1;
       if (op === tt.nullishCoalescing) {
         state.tokens[state.tokens.length - 1].nullishStartIndex = startTokenIndex;
       }
@@ -231,6 +252,9 @@ function parseExprOp(startTokenIndex: number, minPrec: number, noIn: boolean): v
       parseMaybeUnary();
       // Extend the right operand of this operator if possible.
       parseExprOp(rhsStartTokenIndex, op & TokenType.IS_RIGHT_ASSOCIATIVE ? prec - 1 : prec, noIn);
+      if (op === tt._in && state.tokens[startTokenIndex].type === tt.hash) {
+        state.tokens[operatorTokenIndex].rhsEndIndex = state.tokens.length;
+      }
       if (op === tt.nullishCoalescing) {
         state.tokens[startTokenIndex].numNullishCoalesceStarts++;
         state.tokens[state.tokens.length - 1].numNullishCoalesceEnds++;
@@ -257,8 +281,11 @@ export function parseMaybeUnary(): boolean {
     return false;
   }
   if (state.type & TokenType.IS_PREFIX) {
+    const isDelete = state.type === tt._delete;
     next();
+    const operandStart = state.tokens.length;
     parseMaybeUnary();
+    if (isDelete && !state.error) validateDeleteOperand(operandStart, state.tokens.length);
     return false;
   }
 
@@ -275,6 +302,38 @@ export function parseMaybeUnary(): boolean {
     next();
   }
   return false;
+}
+
+function validateDeleteOperand(startToken: number, endToken: number): void {
+  const tokens = state.tokens;
+  let start = startToken;
+  let end = endToken;
+  for (;;) {
+    while (start < end && tokens[start].isType) start++;
+    while (end > start && (tokens[end - 1].isType || tokens[end - 1].type === tt.nonNullAssertion)) end--;
+    if (tokens[start]?.type !== tt.parenL || tokens[end - 1]?.type !== tt.parenR) break;
+    let depth = 0;
+    let close = start;
+    for (; close < end; close++) {
+      if (tokens[close].isType) continue;
+      if (tokens[close].type === tt.parenL) depth++;
+      if (tokens[close].type === tt.parenR && --depth === 0) break;
+    }
+    if (close !== end - 1) break;
+    start++;
+    end--;
+  }
+  if (state.classDepth > 0 && end === start + 1 && tokens[start].type === tt.name) {
+    unexpected("Deleting an unqualified identifier is not allowed in strict mode", tokens[start].start);
+    return;
+  }
+  if (
+    end >= start + 4 && tokens[end - 1].type === tt.name && tokens[end - 2].type === tt.hash &&
+    (tokens[end - 3].type === tt.dot || tokens[end - 3].type === tt.questionDot) &&
+    tokens[end - 3].subscriptStartIndex === start
+  ) {
+    unexpected("Private fields cannot be deleted", tokens[end - 2].start);
+  }
 }
 
 // Parse call, dot, and `[]`-subscript expressions.
@@ -402,7 +461,7 @@ export function baseParseSubscript(
         stopState.stop = true;
         state.scopeDepth++;
 
-        parseFunctionParams();
+        withFunctionParametersContext(true, false, () => parseFunctionParams());
         parseAsyncArrowFromCallExpression(asyncStartTokenIndex);
       }
     } else {
@@ -414,7 +473,10 @@ export function baseParseSubscript(
       state.tokens[state.tokens.length - 1].contextId = callContextId;
     }
   } else if (match(tt.backQuote)) {
-    // Tagged template expression.
+    if (state.tokens[startTokenIndex].isOptionalChainStart) {
+      unexpected("Invalid tagged template on optional chain");
+      return;
+    }
     parseTemplate();
   } else {
     stopState.stop = true;
@@ -457,7 +519,7 @@ function parseAsyncArrowFromCallExpression(startTokenIndex: number): void {
     flowStartParseAsyncArrowFromCallExpression();
   }
   expect(tt.arrow);
-  parseArrowExpression(startTokenIndex);
+  parseArrowExpression(startTokenIndex, true, false);
 }
 
 // Parse a no-call expression (like argument of `new` or `::` operators).
@@ -535,7 +597,7 @@ export function parseExprAtom(): boolean {
         !canInsertSemicolon()
       ) {
         next();
-        parseFunction(functionStart, false);
+        parseFunction(functionStart, false, false, true);
         return false;
       } else if (
         canBeArrow &&
@@ -547,7 +609,7 @@ export function parseExprAtom(): boolean {
         parseBindingIdentifier(false);
         expect(tt.arrow);
         // let foo = async bar => {};
-        parseArrowExpression(startTokenIndex);
+        parseArrowExpression(startTokenIndex, true, false);
         return true;
       } else if (match(tt._do) && !canInsertSemicolon()) {
         next();
@@ -559,7 +621,7 @@ export function parseExprAtom(): boolean {
         state.scopeDepth++;
         markPriorBindingIdentifier(false);
         expect(tt.arrow);
-        parseArrowExpression(startTokenIndex);
+        parseArrowExpression(startTokenIndex, false, false);
         return true;
       }
 
@@ -591,9 +653,15 @@ export function parseExprAtom(): boolean {
       parseFunctionExpression();
       return false;
 
-    case tt.at:
-      parseDecorators();
-    // Fall through.
+    case tt.at: {
+      const decorators = parseDecorators();
+      if (!match(tt._class)) {
+        unexpected();
+        return false;
+      }
+      parseClass(false, false, decorators);
+      return false;
+    }
 
     case tt._class:
       parseClass(false);
@@ -721,9 +789,9 @@ function parseParenAndDistinguishExpression(canBeArrow: boolean): boolean {
       );
       state.scopeDepth++;
       // Don't specify a context ID because arrow functions don't need a context ID.
-      parseFunctionParams();
+      withFunctionParametersContext(false, false, () => parseFunctionParams());
       parseArrow();
-      parseArrowExpression(startTokenIndex);
+      parseArrowExpression(startTokenIndex, false, false);
       if (state.error) {
         // Nevermind! This must have been something that looks very much like an
         // arrow function but where its "parameter list" isn't actually a valid
@@ -836,6 +904,7 @@ export function parseObj(isPattern: boolean, isBlockScope: boolean): void {
       }
     }
 
+    let isAsync = false;
     let isGenerator = false;
     if (match(tt.ellipsis)) {
       const previousIndex = state.tokens.length;
@@ -869,6 +938,7 @@ export function parseObj(isPattern: boolean, isBlockScope: boolean): void {
       ) {
         // This is a key called "async" rather than an async function.
       } else {
+        isAsync = true;
         if (match(tt.star)) {
           next();
           isGenerator = true;
@@ -879,7 +949,7 @@ export function parseObj(isPattern: boolean, isBlockScope: boolean): void {
       parsePropertyName(contextId);
     }
 
-    parseObjPropValue(isPattern, isBlockScope, contextId);
+    parseObjPropValue(isPattern, isBlockScope, contextId, isAsync, isGenerator);
   }
 
   state.tokens[state.tokens.length - 1].contextId = contextId;
@@ -899,19 +969,24 @@ function isGetterOrSetterMethod(isPattern: boolean): boolean {
 }
 
 // Returns true if this was a method.
-function parseObjectMethod(isPattern: boolean, objectContextId: number): boolean {
+function parseObjectMethod(
+  isPattern: boolean,
+  objectContextId: number,
+  isAsync: boolean,
+  isGenerator: boolean,
+): boolean {
   // We don't need to worry about modifiers because object methods can't have optional bodies, so
   // the start will never be used.
   const functionStart = state.start;
   if (match(tt.parenL)) {
     if (isPattern) unexpected();
-    parseMethod(functionStart, /* isConstructor */ false);
+    parseMethod(functionStart, /* isConstructor */ false, isAsync, isGenerator);
     return true;
   }
 
   if (isGetterOrSetterMethod(isPattern)) {
     parsePropertyName(objectContextId);
-    parseMethod(functionStart, /* isConstructor */ false);
+    parseMethod(functionStart, /* isConstructor */ false, isAsync, isGenerator);
     return true;
   }
   return false;
@@ -919,10 +994,31 @@ function parseObjectMethod(isPattern: boolean, objectContextId: number): boolean
 
 function parseObjectProperty(isPattern: boolean, isBlockScope: boolean): void {
   if (eat(tt.colon)) {
+    const keyEndToken = state.tokens.length - 1;
+    let keyStartToken = keyEndToken - 1;
+    if (state.tokens[keyStartToken].type === tt.bracketR) {
+      const contextId = state.tokens[keyStartToken].contextId;
+      while (
+        keyStartToken >= 0 &&
+        (state.tokens[keyStartToken].type !== tt.bracketL ||
+          state.tokens[keyStartToken].contextId !== contextId)
+      ) {
+        keyStartToken--;
+      }
+    }
+    const valueStartToken = state.tokens.length;
     if (isPattern) {
       parseMaybeDefault(isBlockScope);
     } else {
       parseMaybeAssign(false);
+      const keyToken = state.tokens[keyStartToken];
+      const isPrototypeSetter = keyStartToken + 1 === keyEndToken &&
+        (keyToken.type === tt.string ? getStringValue(input, keyToken) : getIdentifierName(input, keyToken)) === "__proto__";
+      if (!isPrototypeSetter) {
+        recordDecoratorClassName(valueStartToken, state.tokens.length, {
+          kind: "property", startToken: keyStartToken, endToken: keyEndToken, isClassField: false,
+        });
+      }
     }
     return;
   }
@@ -955,13 +1051,15 @@ function parseObjPropValue(
   isPattern: boolean,
   isBlockScope: boolean,
   objectContextId: number,
+  isAsync: boolean,
+  isGenerator: boolean,
 ): void {
   if (isTypeScriptEnabled) {
     tsStartParseObjPropValue();
   } else if (isFlowEnabled) {
     flowStartParseObjPropValue();
   }
-  const wasMethod = parseObjectMethod(isPattern, objectContextId);
+  const wasMethod = parseObjectMethod(isPattern, objectContextId, isAsync, isGenerator);
   if (!wasMethod) {
     parseObjectProperty(isPattern, isBlockScope);
   }
@@ -989,36 +1087,64 @@ export function parsePropertyName(objectContextId: number): void {
 }
 
 // Parse object or class method.
-export function parseMethod(functionStart: number, isConstructor: boolean): void {
+export function parseMethod(
+  functionStart: number,
+  isConstructor: boolean,
+  isAsync: boolean = false,
+  isGenerator: boolean = false,
+): {
+  contextId: number;
+  paramsStartToken: number;
+  paramsEndToken: number;
+  bodyStartToken: number | null;
+  bodyEndToken: number | null;
+} {
   const funcContextId = getNextContextId();
 
   state.scopeDepth++;
   const startTokenIndex = state.tokens.length;
   const allowModifiers = isConstructor; // For TypeScript parameter properties
-  parseFunctionParams(allowModifiers, funcContextId);
-  parseFunctionBodyAndFinish(functionStart, funcContextId);
+  const params = withFunctionParametersContext(isAsync, isGenerator, () =>
+    parseFunctionParams(allowModifiers, funcContextId),
+  );
+  const bodyStartToken = withFunctionContext(isAsync, isGenerator, () =>
+    parseFunctionBodyAndFinish(functionStart, funcContextId),
+  );
   const endTokenIndex = state.tokens.length;
-  appendScope(state.scopes, startTokenIndex, endTokenIndex, true);
+  appendScope(state.scopes, startTokenIndex, endTokenIndex, true, true);
   state.scopeDepth--;
+  return {
+    contextId: funcContextId,
+    paramsStartToken: params.startToken,
+    paramsEndToken: params.endToken,
+    bodyStartToken,
+    bodyEndToken: bodyStartToken === null ? null : endTokenIndex,
+  };
 }
 
 // Parse arrow function expression.
 // If the parameters are provided, they will be converted to an
 // assignable list.
-export function parseArrowExpression(startTokenIndex: number): void {
-  parseFunctionBody(true);
+export function parseArrowExpression(
+  startTokenIndex: number,
+  isAsync: boolean = false,
+  isGenerator: boolean = false,
+): void {
+  withFunctionContext(isAsync, isGenerator, () => parseFunctionBody(true));
   const endTokenIndex = state.tokens.length;
   appendScope(state.scopes, startTokenIndex, endTokenIndex, true);
   state.scopeDepth--;
 }
 
-export function parseFunctionBodyAndFinish(functionStart: number, funcContextId: number = 0): void {
+export function parseFunctionBodyAndFinish(functionStart: number, funcContextId: number = 0): number | null {
   if (isTypeScriptEnabled) {
-    tsParseFunctionBodyAndFinish(functionStart, funcContextId);
+    return tsParseFunctionBodyAndFinish(functionStart, funcContextId);
   } else if (isFlowEnabled) {
-    flowParseFunctionBodyAndFinish(funcContextId);
+    return flowParseFunctionBodyAndFinish(funcContextId);
   } else {
+    const bodyStartToken = state.tokens.length;
     parseFunctionBody(false, funcContextId);
+    return bodyStartToken;
   }
 }
 
@@ -1026,7 +1152,12 @@ export function parseFunctionBody(allowExpression: boolean, funcContextId: numbe
   const isExpression = allowExpression && !match(tt.braceL);
 
   if (isExpression) {
+    const startToken = state.tokens.length;
     parseMaybeAssign();
+    state.expressionOwners.push({
+      kind: "arrow-body", startToken, endToken: state.tokens.length,
+      statementStartToken: startToken, statementEndToken: state.tokens.length,
+    });
   } else {
     parseBlock(true /* isFunctionScope */, funcContextId);
   }

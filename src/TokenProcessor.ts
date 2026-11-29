@@ -13,10 +13,17 @@ export interface TokenProcessorResult {
   mappings: Int32Array | null;
 }
 
+export interface MappedCode {
+  code: string;
+  startToken: number;
+  mappings: Int32Array | null;
+}
+
 export default class TokenProcessor {
   private resultCode = "";
   private resultCodeLength = 0;
   private resultMappings: Int32Array | null = null;
+  private mappingStartToken = 0;
   private tokenIndex = 0;
 
   constructor(
@@ -68,7 +75,49 @@ export default class TokenProcessor {
     this.resultCode = "";
     this.resultCodeLength = 0;
     this.resultMappings = this.shouldGenerateSourceMap ? new Int32Array(this.tokens.length) : null;
+    this.mappingStartToken = 0;
     this.tokenIndex = 0;
+  }
+
+  captureCode(startToken: number, endToken: number, process: () => void): MappedCode {
+    const savedCode = this.resultCode;
+    const savedLength = this.resultCodeLength;
+    const savedMappings = this.resultMappings;
+    const savedMappingStart = this.mappingStartToken;
+    const savedTokenIndex = this.tokenIndex;
+    this.resultCode = "";
+    this.resultCodeLength = 0;
+    this.resultMappings = this.shouldGenerateSourceMap ? new Int32Array(endToken - startToken) : null;
+    this.mappingStartToken = startToken;
+    this.tokenIndex = startToken;
+    try {
+      process();
+      if (this.tokenIndex !== endToken) {
+        throw new Error("Mapped code capture did not finish at its token boundary.");
+      }
+      return {code: this.resultCode, startToken, mappings: this.resultMappings};
+    } finally {
+      this.resultCode = savedCode;
+      this.resultCodeLength = savedLength;
+      this.resultMappings = savedMappings;
+      this.mappingStartToken = savedMappingStart;
+      this.tokenIndex = savedTokenIndex;
+    }
+  }
+
+  appendMappedCode(fragment: MappedCode): void {
+    const mappings = fragment.mappings;
+    const resultMappings = this.resultMappings;
+    if (mappings !== null && resultMappings !== null) {
+      const offset = fragment.startToken - this.mappingStartToken;
+      for (let index = 0; index < mappings.length; index++) {
+        const mapping = mappings[index];
+        if (mapping !== 0 && index + offset >= 0 && index + offset < resultMappings.length) {
+          resultMappings[index + offset] = this.resultCodeLength + mapping;
+        }
+      }
+    }
+    this.appendResultCode(fragment.code);
   }
 
   matchesContextualAtIndex(index: number, contextualKeyword: ContextualKeyword): boolean {
@@ -183,7 +232,7 @@ export default class TokenProcessor {
     this.appendPreviousWhitespaceAndComments();
     const tokenIndex = this.tokenIndex;
     if (this.resultMappings !== null) {
-      this.resultMappings[tokenIndex] = this.resultCodeLength + 1;
+      this.resultMappings[tokenIndex - this.mappingStartToken] = this.resultCodeLength + 1;
     }
     this.appendResultCode(newCode);
     this.tokenIndex = tokenIndex + 1;
@@ -193,7 +242,7 @@ export default class TokenProcessor {
     this.appendPreviousWhitespaceAndCommentsTrimmingLeft();
     const tokenIndex = this.tokenIndex;
     if (this.resultMappings !== null) {
-      this.resultMappings[tokenIndex] = this.resultCodeLength + 1;
+      this.resultMappings[tokenIndex - this.mappingStartToken] = this.resultCodeLength + 1;
     }
     this.appendResultCode(newCode);
     this.tokenIndex = tokenIndex + 1;
@@ -203,7 +252,7 @@ export default class TokenProcessor {
     this.appendPreviousWhitespaceAndComments();
     const tokenIndex = this.tokenIndex;
     if (this.resultMappings !== null) {
-      this.resultMappings[tokenIndex] = this.resultCodeLength + 1;
+      this.resultMappings[tokenIndex - this.mappingStartToken] = this.resultCodeLength + 1;
     }
     this.tokenIndex = tokenIndex + 1;
   }
@@ -212,7 +261,7 @@ export default class TokenProcessor {
     this.appendPreviousWhitespaceAndCommentsTrimmingLeft();
     const tokenIndex = this.tokenIndex;
     if (this.resultMappings !== null) {
-      this.resultMappings[tokenIndex] = this.resultCodeLength + 1;
+      this.resultMappings[tokenIndex - this.mappingStartToken] = this.resultCodeLength + 1;
     }
     this.tokenIndex = tokenIndex + 1;
   }
@@ -254,7 +303,7 @@ export default class TokenProcessor {
     const tokenIndex = this.tokenIndex;
     const token = this.tokens[tokenIndex];
     if (this.resultMappings !== null) {
-      this.resultMappings[tokenIndex] = this.resultCodeLength + 1;
+      this.resultMappings[tokenIndex - this.mappingStartToken] = this.resultCodeLength + 1;
     }
     this.appendResultCode(this.code.slice(token.start, token.end));
     this.tokenIndex = tokenIndex + 1;
@@ -266,7 +315,7 @@ export default class TokenProcessor {
     const tokenIndex = this.tokenIndex;
     const token = this.tokens[tokenIndex];
     if (this.resultMappings !== null) {
-      this.resultMappings[tokenIndex] = this.resultCodeLength + 1;
+      this.resultMappings[tokenIndex - this.mappingStartToken] = this.resultCodeLength + 1;
     }
     this.appendResultCode(this.code.slice(token.start, token.end));
     this.tokenIndex = tokenIndex + 1;

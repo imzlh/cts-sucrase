@@ -14,6 +14,7 @@ import {
 } from "../tokenizer/index";
 import {TokenType, TokenType as tt} from "../tokenizer/types";
 import {isFlowEnabled, isTypeScriptEnabled, state} from "./base";
+import {recordDecoratorClassName} from "./decoratorName";
 import {parseIdentifier, parseMaybeAssign, parseObj} from "./expression";
 import {expect, unexpected} from "./util";
 
@@ -125,6 +126,10 @@ export function parseBindingList(
 }
 
 function parseAssignableListItem(allowModifiers: boolean, isBlockScope: boolean): void {
+  if (match(tt.at)) {
+    unexpected("Standard decorators do not support parameter decorators");
+    return;
+  }
   if (allowModifiers) {
     tsParseModifiers(TS_ASSIGNABLE_MODIFIER_MASK);
   }
@@ -144,8 +149,14 @@ function parseAssignableListItemTypes(): void {
 
 // Parses assignment pattern around given atom if possible.
 export function parseMaybeDefault(isBlockScope: boolean, leftAlreadyParsed: boolean = false): void {
+  let bindingStartToken = state.tokens.length;
   if (!leftAlreadyParsed) {
     parseBindingAtom(isBlockScope);
+  } else {
+    bindingStartToken--;
+    while (bindingStartToken >= 0 && state.tokens[bindingStartToken].isType) {
+      bindingStartToken--;
+    }
   }
   if (!eat(tt.eq)) {
     return;
@@ -153,4 +164,9 @@ export function parseMaybeDefault(isBlockScope: boolean, leftAlreadyParsed: bool
   const eqIndex = state.tokens.length - 1;
   parseMaybeAssign();
   state.tokens[eqIndex].rhsEndIndex = state.tokens.length;
+  if (bindingStartToken >= 0 && state.tokens[bindingStartToken].type === tt.name) {
+    recordDecoratorClassName(eqIndex + 1, state.tokens.length, {
+      kind: "identifier", token: bindingStartToken,
+    });
+  }
 }

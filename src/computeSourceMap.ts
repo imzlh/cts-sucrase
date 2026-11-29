@@ -1,4 +1,4 @@
-import type {SourceMapOptions} from "./index";
+import type {SourceMapOptions} from "./Options";
 import type {Token} from "./parser/tokenizer";
 
 const algorithm = import.meta.use("algorithm");
@@ -13,10 +13,7 @@ export interface RawSourceMap {
   names: Array<string>;
 }
 
-/**
- * Generate a source map indicating that each line maps directly to the original line,
- * with the tokens in their new positions.
- */
+/** Generate token mappings after code movement and syntax removal. */
 export default function computeSourceMap(
   {code: generatedCode, mappings: rawMappings}: {code: string; mappings: Int32Array},
   filePath: string,
@@ -24,93 +21,69 @@ export default function computeSourceMap(
   source: string,
   tokens: Array<Token>,
 ): RawSourceMap {
-  let segments = new Int32Array((rawMappings.length + 8) << 2);
-  let segmentValueCount = 0;
-  const rawMappingCount = rawMappings.length;
+  const mappedTokens = new Int32Array(rawMappings.length);
+  const sourcePositions = new Int32Array(rawMappings.length * 2);
+  let mappingCount = 0;
+  let needsSorting = false;
+  let previousOffset = -1;
   const generatedLength = generatedCode.length;
-  let tokenIndex = 0;
   let sourceIndex = 0;
   let sourceLineStart = 0;
-  // currentMapping is the output source index for the current input token being
-  // considered.
-  let currentMapping = rawMappingCount === 0 ? -1 : rawMappings[0] - 1;
-  while (currentMapping < 0 && tokenIndex < rawMappingCount - 1) {
-    tokenIndex++;
-    currentMapping = rawMappings[tokenIndex] - 1;
-  }
-  let line = 0;
-  let lineStart = 0;
-  if (currentMapping !== lineStart) {
-    segments[0] = line;
-    segments[1] = 0;
-    segments[2] = line;
-    segments[3] = 0;
-    segmentValueCount = 4;
-  }
-  let generatedIndex = 0;
-  while (generatedIndex < generatedLength) {
-    while (currentMapping < generatedIndex && tokenIndex < rawMappingCount - 1) {
-      tokenIndex++;
-      currentMapping = rawMappings[tokenIndex] - 1;
-    }
-
-    const newlineIndex = generatedCode.indexOf("\n", generatedIndex);
-    const nextNewline = newlineIndex === -1 ? generatedLength : newlineIndex;
-    const nextMapping = currentMapping >= generatedIndex ? currentMapping : generatedLength;
-    const nextIndex = nextMapping < nextNewline ? nextMapping : nextNewline;
-    if (nextIndex > generatedIndex) {
-      generatedIndex = nextIndex;
+  let sourceLine = 0;
+  for (let tokenIndex = 0; tokenIndex < rawMappings.length; tokenIndex++) {
+    const generatedOffset = rawMappings[tokenIndex] - 1;
+    if (generatedOffset < 0 || generatedOffset >= generatedLength) {
       continue;
     }
+    const tokenStart = tokens[tokenIndex].start;
+    while (sourceIndex < tokenStart) {
+      const char = source.charCodeAt(sourceIndex++);
+      if (char === 13) {
+        if (source.charCodeAt(sourceIndex) === 10) sourceIndex++;
+        sourceLine++;
+        sourceLineStart = sourceIndex;
+      } else if (char === 10 || char === 0x2028 || char === 0x2029) {
+        sourceLine++;
+        sourceLineStart = sourceIndex;
+      }
+    }
+    sourcePositions[tokenIndex * 2] = sourceLine;
+    sourcePositions[tokenIndex * 2 + 1] = tokenStart - sourceLineStart;
+    mappedTokens[mappingCount++] = tokenIndex;
+    needsSorting ||= generatedOffset < previousOffset;
+    previousOffset = generatedOffset;
+  }
+  const orderedTokens = mappedTokens.subarray(0, mappingCount);
+  if (needsSorting) {
+    orderedTokens.sort((left, right) => rawMappings[left] - rawMappings[right] || left - right);
+  }
 
-    if (generatedIndex === currentMapping) {
-      const genColumn = currentMapping - lineStart;
-      const tokenStart = tokens[tokenIndex].start;
-      while (sourceIndex < tokenStart) {
-        const newlineIndex = source.indexOf("\n", sourceIndex);
-        if (newlineIndex === -1 || newlineIndex >= tokenStart) {
-          break;
-        }
-        sourceLineStart = newlineIndex + 1;
-        sourceIndex = sourceLineStart;
-      }
-      sourceIndex = tokenStart;
-      const sourceColumn = tokenStart - sourceLineStart;
-      if (segmentValueCount + 4 > segments.length) {
-        const next = new Int32Array(segments.length << 1);
-        next.set(segments);
-        segments = next;
-      }
-      segments[segmentValueCount] = line;
-      segments[segmentValueCount + 1] = genColumn;
-      segments[segmentValueCount + 2] = line;
-      segments[segmentValueCount + 3] = sourceColumn;
-      segmentValueCount += 4;
-      while (
-        (currentMapping === generatedIndex || currentMapping < 0) &&
-        tokenIndex < rawMappingCount - 1
-      ) {
-        tokenIndex++;
-        currentMapping = rawMappings[tokenIndex] - 1;
+  const segments = new Int32Array(mappingCount * 4);
+  let segmentValueCount = 0;
+  let generatedIndex = 0;
+  let generatedLine = 0;
+  let generatedLineStart = 0;
+  for (let index = 0; index < mappingCount; index++) {
+    const tokenIndex = orderedTokens[index];
+    const generatedOffset = rawMappings[tokenIndex] - 1;
+    if (index + 1 < mappingCount && rawMappings[orderedTokens[index + 1]] - 1 === generatedOffset) {
+      continue;
+    }
+    while (generatedIndex < generatedOffset) {
+      const char = generatedCode.charCodeAt(generatedIndex++);
+      if (char === 13) {
+        if (generatedCode.charCodeAt(generatedIndex) === 10) generatedIndex++;
+        generatedLine++;
+        generatedLineStart = generatedIndex;
+      } else if (char === 10 || char === 0x2028 || char === 0x2029) {
+        generatedLine++;
+        generatedLineStart = generatedIndex;
       }
     }
-    if (generatedIndex === nextNewline) {
-      line++;
-      lineStart = generatedIndex + 1;
-      if (currentMapping !== lineStart) {
-        if (segmentValueCount + 4 > segments.length) {
-          const next = new Int32Array(segments.length << 1);
-          next.set(segments);
-          segments = next;
-        }
-        segments[segmentValueCount] = line;
-        segments[segmentValueCount + 1] = 0;
-        segments[segmentValueCount + 2] = line;
-        segments[segmentValueCount + 3] = 0;
-        segmentValueCount += 4;
-      }
-    }
-    generatedIndex++;
+    segments[segmentValueCount++] = generatedLine;
+    segments[segmentValueCount++] = generatedOffset - generatedLineStart;
+    segments[segmentValueCount++] = sourcePositions[tokenIndex * 2];
+    segments[segmentValueCount++] = sourcePositions[tokenIndex * 2 + 1];
   }
   return {
     version: 3,
