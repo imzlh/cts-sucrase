@@ -32,6 +32,56 @@ const {transform} = sucraseModule.exports;
 
 const fixtures = [
   {
+    name: 'generated reflection preserves local Object parameters and user references',
+    source: `
+      function identity(value) { return value; }
+      function run(Object) {
+        class Base {}
+        @identity
+        class Subject extends Base {
+          @identity method() { return Object; }
+          field = Object;
+          static field = Object;
+        }
+        const instance = new Subject();
+        return {
+          local: Object,
+          evaluated: eval('Object'),
+          method: instance.method(),
+          field: instance.field,
+          staticField: Subject.field,
+          inheritsBase: Subject.prototype instanceof Base,
+        };
+      }
+      globalThis.__decoratorResult = run('parameter');
+    `,
+  },
+  {
+    name: 'generated reflection does not read block Object bindings during their TDZ',
+    source: `
+      function identity(value) { return value; }
+      {
+        class Base {}
+        @identity
+        class Subject extends Base {
+          @identity method() { return Object; }
+          field = Object;
+          static field = () => Object;
+        }
+        const Object = 'block';
+        const instance = new Subject();
+        globalThis.__decoratorResult = {
+          local: Object,
+          evaluated: eval('Object'),
+          method: instance.method(),
+          field: instance.field,
+          staticField: Subject.field(),
+          inheritsBase: Subject.prototype instanceof Base,
+        };
+      }
+    `,
+  },
+  {
     name: 'evaluation and application order, replacement, and self-reference',
     source: `
       const events = [];

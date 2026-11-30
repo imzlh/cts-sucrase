@@ -137,7 +137,7 @@ export function transformDecoratorClass(
           if (element.isPrivate || isAccessor) {
             members.push("return ", ...value, ";");
           } else {
-            members.push(`Object.defineProperty(this,${record}.key,{enumerable:true,configurable:true,writable:true,value:`,
+            members.push(`${helper("_defineDecoratorProperty")}(this,${record}.key,{enumerable:true,configurable:true,writable:true,value:`,
               ...value, "});");
           }
           members.push("}");
@@ -151,7 +151,7 @@ export function transformDecoratorClass(
         } else {
           if (isAccessor) members.push(`#${storageName}=`);
           else if (element.isPrivate) members.push(`#${privateName}=`);
-          else members.push(`#${nameManager.claimFreeName("_field")}=Object.defineProperty(this,${record}.key,{enumerable:true,configurable:true,writable:true,value:`);
+          else members.push(`#${nameManager.claimFreeName("_field")}=${helper("_defineDecoratorProperty")}(this,${record}.key,{enumerable:true,configurable:true,writable:true,value:`);
           members.push(...value);
           members.push(!isAccessor && !element.isPrivate ? "});" : ";");
           if (decorators.length > 0) {
@@ -191,7 +191,7 @@ export function transformDecoratorClass(
           ? `{get:${descriptor}.get,enumerable:false,configurable:true}`
           : element.kind === "setter" ? `{set:${descriptor}.set,enumerable:false,configurable:true}`
             : descriptor;
-        application += `Object.defineProperty(${element.isStatic ? `${stateName}.original` : `${stateName}.original.prototype`},${localRecord}.key,${definedDescriptor});`;
+        application += `${helper("_defineDecoratorProperty")}(${element.isStatic ? `${stateName}.original` : `${stateName}.original.prototype`},${localRecord}.key,${definedDescriptor});`;
       }
       applications.push({
         order: (element.kind === "field" ? 2 : 0) + (element.isStatic ? 0 : 1),
@@ -215,7 +215,7 @@ export function transformDecoratorClass(
       `${stateName}.instanceInitializers=[];${stateName}.staticInitializers=[];${stateName}.classInitializers=[];`,
       ...setup,
       `${stateName}.decorate=(${decoratorsName},${nameParameter})=>{`,
-      `${stateName}.metadata=${helper("_createMetadata")}(${info.heritageStartToken === null ? "null" : "Object.getPrototypeOf(this)"});`);
+      `${stateName}.metadata=${helper("_createMetadata")}(${info.heritageStartToken === null ? "null" : `${helper("_getDecoratorSuperclass")}(this)`});`);
     applications.sort((left, right) => left.order - right.order || left.index - right.index);
     for (const application of applications) fragments.push(application.code);
     fragments.push(`${stateName}.final=${helper("_decorateClass")}(this,${decoratorsName},{kind:"class",name:${nameParameter},metadata:${stateName}.metadata},${stateName}.classInitializers);`,

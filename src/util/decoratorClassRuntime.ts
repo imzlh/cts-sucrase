@@ -36,13 +36,16 @@ export type DecoratorClassHelperName =
   | "_decoratorClassBinding"
   | "_finishDecoratorClass"
   | "_setAnonymousDecoratorClassName"
-  | "_setDecoratorFunctionName";
+  | "_setDecoratorFunctionName"
+  | "_defineDecoratorProperty"
+  | "_getDecoratorSuperclass";
 
 function decoratorClassRuntimeFactory() {
   const ownKeys = Reflect.ownKeys;
   const deleteProperty = Reflect.deleteProperty;
   const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
   const defineProperty = Object.defineProperty;
+  const getPrototypeOf = Object.getPrototypeOf;
   const capturedElements = new WeakMap<symbol,
     {key: string | symbol; index: number} & (
       {kind: "element"; decorators: Array<Decorator>} | {kind: "field"}
@@ -249,6 +252,8 @@ function decoratorClassRuntimeFactory() {
     finishDecoratorClass,
     setAnonymousDecoratorClassName,
     setDecoratorFunctionName,
+    defineDecoratorProperty: defineProperty,
+    getDecoratorSuperclass: getPrototypeOf,
   };
 }
 
@@ -257,6 +262,7 @@ export const decoratorClassRuntimeFactorySource = String.raw`function decoratorC
   var deleteProperty = Reflect.deleteProperty;
   var getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
   var defineProperty = Object.defineProperty;
+  var getPrototypeOf = Object.getPrototypeOf;
   var capturedElements = new WeakMap();
   var capturedNames = new Map();
   var capturedOriginals = new WeakMap();
@@ -433,6 +439,7 @@ export const decoratorClassRuntimeFactorySource = String.raw`function decoratorC
     registerDecoratorClass, decoratorClassState,
     decoratorClassBinding, finishDecoratorClass, setAnonymousDecoratorClassName,
     setDecoratorFunctionName,
+    defineDecoratorProperty: defineProperty, getDecoratorSuperclass: getPrototypeOf,
   };
 }`;
 
@@ -453,6 +460,8 @@ export const decoratorClassRuntimeBindings: Record<DecoratorClassHelperName, str
   _finishDecoratorClass: "finishDecoratorClass",
   _setAnonymousDecoratorClassName: "setAnonymousDecoratorClassName",
   _setDecoratorFunctionName: "setDecoratorFunctionName",
+  _defineDecoratorProperty: "defineDecoratorProperty",
+  _getDecoratorSuperclass: "getDecoratorSuperclass",
 };
 
 const runtime = decoratorClassRuntimeFactory();
@@ -473,3 +482,5 @@ export const decoratorClassBinding = runtime.decoratorClassBinding;
 export const finishDecoratorClass = runtime.finishDecoratorClass;
 export const setAnonymousDecoratorClassName = runtime.setAnonymousDecoratorClassName;
 export const setDecoratorFunctionName = runtime.setDecoratorFunctionName;
+export const defineDecoratorProperty = runtime.defineDecoratorProperty;
+export const getDecoratorSuperclass = runtime.getDecoratorSuperclass;
