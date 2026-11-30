@@ -9,7 +9,7 @@ export interface DecoratorExpressionRange {
 
 interface Expression extends DecoratorExpressionRange {
   kind: "opaque" | "target" | "sequence" | "binary" | "conditional" | "unary" |
-    "assignment" | "member" | "call" | "construct" | "array" | "object";
+    "assignment" | "member" | "call" | "construct" | "array" | "object" | "chain";
   children: Array<Expression>;
   operatorToken?: number;
   property?: DecoratorExpressionRange;
@@ -21,6 +21,15 @@ interface Expression extends DecoratorExpressionRange {
     computed: boolean;
   }>;
   spread?: boolean;
+  chainOperations?: Array<ChainOperation>;
+}
+
+interface ChainOperation extends DecoratorExpressionRange {
+  kind: "member" | "call";
+  optional: boolean;
+  computed?: boolean;
+  property?: DecoratorExpressionRange;
+  children: Array<Expression>;
 }
 
 export interface DecoratorExpressionLiftingPlan {
@@ -414,7 +423,9 @@ class ExpressionParser {
       };
     }
     const optional = top.find((index) => this.tokens[index].type === tt.questionDot);
-    if (optional !== undefined) return this.fail(optional, "optional chains need a dedicated emitter");
+    if (optional !== undefined) {
+      return this.chain(range) ?? this.fail(optional, "missing optional chain operations");
+    }
     const member = this.member(range);
     if (member !== null) return member;
     const last = this.tokens[end - 1];
@@ -491,7 +502,64 @@ class ExpressionParser {
       )) {
       return this.parse(range);
     }
-    return this.member(range) ?? this.parse(range);
+    return this.chain(range) ?? this.member(range) ?? this.parse(range);
+  }
+
+  private chain(range: DecoratorExpressionRange): Expression | null {
+    const {startToken: start, endToken: end} = range;
+    const operations = this.topLevel(range).filter((index) =>
+      this.tokens[index].subscriptStartIndex === start,
+    );
+    if (!operations.some((index) => this.tokens[index].type === tt.questionDot)) return null;
+    let first = operations[0];
+    if (this.tokens[start].type === tt._import && this.tokens[first].type === tt.parenL) {
+      first = operations[1];
+    }
+    const chainOperations: Array<ChainOperation> = [];
+    let cursor = first;
+    while (cursor < end) {
+      if (this.tokens[cursor].isType || this.tokens[cursor].type === tt.nonNullAssertion) {
+        cursor++;
+        continue;
+      }
+      const token = this.tokens[cursor];
+      if (token.subscriptStartIndex !== start) {
+        return this.fail(cursor, "missing continuous optional chain operation");
+      }
+      const optional = token.type === tt.questionDot;
+      let operand = optional ? cursor + 1 : cursor;
+      while (this.tokens[operand]?.isType) operand++;
+      const operandType = this.tokens[operand]?.type;
+      if (operandType === tt.parenL || operandType === tt.bracketL) {
+        const close = this.pairs.get(operand);
+        if (close === undefined || close >= end) return this.fail(operand, "missing chain delimiter");
+        chainOperations.push({
+          startToken: cursor, endToken: close + 1,
+          kind: operandType === tt.parenL ? "call" : "member",
+          optional,
+          computed: operandType === tt.bracketL,
+          children: operandType === tt.parenL
+            ? this.callArguments(operand + 1, close)
+            : [this.parse({startToken: operand + 1, endToken: close})],
+        });
+        cursor = close + 1;
+      } else if (token.type === tt.dot || optional) {
+        const operationStart = cursor;
+        const propertyStart = cursor + 1;
+        cursor = propertyStart + (this.tokens[propertyStart].type === tt.hash ? 2 : 1);
+        chainOperations.push({
+          startToken: operationStart,
+          endToken: cursor, kind: "member", optional, computed: false,
+          property: {startToken: propertyStart, endToken: cursor}, children: [],
+        });
+      } else {
+        return this.fail(cursor, "unsupported optional chain operation");
+      }
+    }
+    return {
+      ...this.node("chain", range, [this.reference({startToken: start, endToken: first})]),
+      chainOperations,
+    };
   }
 
   private member(range: DecoratorExpressionRange): Expression | null {
@@ -526,18 +594,25 @@ class ExpressionParser {
     calleeStart: number,
     open: number,
   ): Expression {
-    const args = {startToken: open + 1, endToken: range.endToken - 1};
-    const separators = this.topLevel(args).filter((index) => this.tokens[index].type === tt.comma);
-    const parts = this.parts(args, separators);
-    if (parts.at(-1)?.startToken === args.endToken) parts.pop();
+    if (kind === "call" && open === calleeStart + 1 && this.tokens[calleeStart].type === tt._import) {
+      return this.fail(open, "decorated dynamic import arguments need a native import emitter");
+    }
     const callee = {startToken: calleeStart, endToken: open};
     return this.node(kind, range, [
       kind === "call" ? this.reference(callee) : this.parse(callee),
-      ...parts.map((part) => part.startToken < part.endToken &&
-        this.tokens[part.startToken].type === tt.ellipsis
-        ? {...this.parse({startToken: part.startToken + 1, endToken: part.endToken}), spread: true}
-        : this.parse(part)),
+      ...this.callArguments(open + 1, range.endToken - 1),
     ]);
+  }
+
+  private callArguments(startToken: number, endToken: number): Array<Expression> {
+    const args = {startToken, endToken};
+    const separators = this.topLevel(args).filter((index) => this.tokens[index].type === tt.comma);
+    const parts = this.parts(args, separators);
+    if (parts.at(-1)?.startToken === args.endToken) parts.pop();
+    return parts.map((part) => part.startToken < part.endToken &&
+      this.tokens[part.startToken].type === tt.ellipsis
+      ? {...this.parse({startToken: part.startToken + 1, endToken: part.endToken}), spread: true}
+      : this.parse(part));
   }
 
   private topLevel(range: DecoratorExpressionRange): Array<number> {
@@ -586,7 +661,8 @@ class ExpressionParser {
   private trim(range: DecoratorExpressionRange): DecoratorExpressionRange {
     let {startToken, endToken} = range;
     while (startToken < endToken && this.tokens[startToken].isType) startToken++;
-    while (endToken > startToken && this.tokens[endToken - 1].isType) endToken--;
+    while (endToken > startToken && (this.tokens[endToken - 1].isType ||
+      this.tokens[endToken - 1].type === tt.nonNullAssertion)) endToken--;
     if (startToken === endToken) this.fail(startToken, "empty expression range");
     return {startToken, endToken};
   }
@@ -656,7 +732,13 @@ class ExpressionEmitter<Fragment> {
         };
       }
       case "unary": {
-        const value = this.emit(node.children[0]);
+        if (this.tokens[node.property!.startToken].type === tt._delete &&
+          node.children[0].kind === "chain") {
+          return this.chain(node.children[0], "delete");
+        }
+        const child = node.children[0];
+        const value = this.tokens[node.property!.startToken].type === tt._delete && child.kind === "member"
+          ? this.reference(child, true) : this.emit(child);
         return {
           statements: value.statements,
           expression: ["(", ...this.capture(node.property!), " (", ...value.expression, "))"],
@@ -665,6 +747,7 @@ class ExpressionEmitter<Fragment> {
       case "assignment": return this.assignment(node);
       case "member": return this.reference(node);
       case "call": return this.call(node);
+      case "chain": return this.chain(node, "value");
       case "construct": {
         const callee = this.snapshot(this.emit(node.children[0]), "_constructor");
         const argumentsHaveSpread = node.children.slice(1).some((child) => child.spread);
@@ -802,74 +885,141 @@ class ExpressionEmitter<Fragment> {
     };
   }
 
-  private reference(node: Expression): LiftedReference<Fragment> {
+  private reference(node: Expression, isDeleteTarget = false): LiftedReference<Fragment> {
+    if (node.kind === "chain") return this.chain(node, "reference");
     if (node.kind === "member") {
       const baseNode = node.children[0];
       const isSuper = baseNode.endToken === baseNode.startToken + 1 &&
         this.tokens[baseNode.startToken].type === tt._super;
-      const base = isSuper ? {statements: [], expression: ["super"]} :
+      const receiver = isSuper && !isDeleteTarget
+        ? this.snapshot({statements: [], expression: ["this"]}, "_receiver") : undefined;
+      const base = isSuper ? {statements: receiver?.statements ?? [], expression: ["super"]} :
         this.snapshot(this.emit(baseNode), "_receiver");
       if (node.computed) {
         const key = this.snapshot(this.emit(node.children[1]), "_key");
         return {
           statements: [...base.statements, ...key.statements],
           expression: [...base.expression, "[", ...key.expression, "]"],
-          receiver: isSuper ? ["this"] : base.expression,
+          receiver: isSuper ? receiver?.expression ?? ["this"] : base.expression,
         };
       }
       return {
         statements: base.statements,
         expression: [...base.expression, ".", ...this.capture(node.property!)],
-        receiver: isSuper ? ["this"] : base.expression,
+        receiver: isSuper ? receiver?.expression ?? ["this"] : base.expression,
       };
-    }
-    if (node.kind === "opaque" && node.endToken === node.startToken + 1 &&
-      (this.tokens[node.startToken].type === tt.name || this.tokens[node.startToken].type === tt._super)) {
-      return {...this.emit(node), receiver: ["void 0"]};
-    }
-    if (node.kind === "opaque") {
-      for (let index = node.startToken; index < node.endToken; index++) {
-        if (this.tokens[index].type === tt.questionDot) {
-          throw new DecoratorExpressionLiftingError(index, "optional callee needs a short-circuit emitter");
-        }
-      }
     }
     return {...this.emit(node), receiver: ["void 0"]};
   }
 
+  private chain(node: Expression, mode: "value" | "reference" | "delete"): LiftedReference<Fragment> {
+    const result = this.emitter.claimName("_chain");
+    const receiver = mode === "reference" ? this.emitter.claimName("_chainReceiver") : undefined;
+    const statements: DecoratorExpressionCode<Fragment> = [
+      `let ${result}=${mode === "delete" ? "true" : "void 0"};`,
+      ...(receiver === undefined ? [] : [`let ${receiver};`]),
+    ];
+    let current = this.reference(node.children[0]);
+    let source: Expression | undefined = node.children[0];
+    let branches = 0;
+    for (const operation of node.chainOperations!) {
+      const isSuper = source !== undefined && source.endToken === source.startToken + 1 &&
+        this.tokens[source.startToken].type === tt._super;
+      const directEval = operation.kind === "call" && !operation.optional &&
+        source !== undefined && this.isDirectEval(source);
+      const value = isSuper || (directEval && !operation.children.some((child) => child.spread))
+        ? current : this.snapshot(current, "_chainValue");
+      statements.push(...value.statements);
+      const superReceiver = isSuper && operation.kind === "member"
+        ? this.snapshot({statements: [], expression: ["this"]}, "_receiver") : undefined;
+      if (superReceiver !== undefined) statements.push(...superReceiver.statements);
+      if (operation.optional) {
+        statements.push("if(", ...value.expression, "!==null&&", ...value.expression, "!==void 0){");
+        branches++;
+      }
+      if (operation.kind === "member") {
+        const base = value.expression;
+        if (operation.computed) {
+          const key = this.emit(operation.children[0]);
+          statements.push(...key.statements);
+          current = {
+            statements: [], expression: [...base, "[", ...key.expression, "]"],
+            receiver: isSuper ? superReceiver!.expression : base,
+          };
+        } else {
+          current = {
+            statements: [], expression: [...base, ".", ...this.capture(operation.property!)],
+            receiver: isSuper ? superReceiver!.expression : base,
+          };
+        }
+      } else {
+        const invocation = this.invoke(
+          operation.children, operation.startToken, value.expression, current.receiver, directEval, isSuper,
+        );
+        statements.push(...invocation.statements);
+        current = {...invocation, statements: [], receiver: ["void 0"]};
+      }
+      source = undefined;
+    }
+    statements.push(...current.statements,
+      ...this.assign(result, mode === "delete" ? ["delete (", ...current.expression, ")"] : current.expression));
+    if (receiver !== undefined) statements.push(...this.assign(receiver, current.receiver));
+    while (branches-- > 0) statements.push("}");
+    return {statements, expression: [result], receiver: receiver === undefined ? ["void 0"] : [receiver]};
+  }
+
   private call(node: Expression): LiftedDecoratorExpression<Fragment> {
     const calleeNode = node.children[0];
-    let directEval = false;
-    if (calleeNode.endToken === calleeNode.startToken + 1 &&
-      this.tokens[calleeNode.startToken].type === tt.name) {
-      const name = this.emitter.tokenText(calleeNode.startToken)
-        .replace(/\\u(?:\{([\da-f]+)\}|([\da-f]{4}))/gi, (_escape, braced, fixed) =>
-          String.fromCodePoint(Number.parseInt(braced ?? fixed, 16)),
-        );
-      if (name === "eval") {
-        directEval = true;
-      }
-    }
     const reference = this.reference(calleeNode);
     const isSuper = calleeNode.endToken === calleeNode.startToken + 1 &&
       this.tokens[calleeNode.startToken].type === tt._super;
     const callee = isSuper ? reference : this.snapshot(reference, "_callee");
-    const argsHaveSpread = node.children.slice(1).some((child) => child.spread);
+    const directEval = this.isDirectEval(calleeNode);
+    const argumentsList = node.children.slice(1);
+    const invocation = this.invoke(
+      argumentsList, node.startToken, callee.expression, reference.receiver, directEval, isSuper,
+    );
+    return {
+      statements: [
+        ...(directEval && !argumentsList.some((argument) => argument.spread) ? [] : callee.statements),
+        ...invocation.statements,
+      ],
+      expression: invocation.expression,
+    };
+  }
+
+  private isDirectEval(node: Expression): boolean {
+    if (node.endToken !== node.startToken + 1 || this.tokens[node.startToken].type !== tt.name) return false;
+    return this.emitter.tokenText(node.startToken)
+      .replace(/\\u(?:\{([\da-f]+)\}|([\da-f]{4}))/gi, (_escape, braced, fixed) =>
+        String.fromCodePoint(Number.parseInt(braced ?? fixed, 16)),
+      ) === "eval";
+  }
+
+  private invoke(
+    argumentsList: Array<Expression>,
+    tokenIndex: number,
+    callee: DecoratorExpressionCode<Fragment>,
+    receiver: DecoratorExpressionCode<Fragment>,
+    directEval: boolean,
+    isSuper: boolean,
+  ): LiftedDecoratorExpression<Fragment> {
+    const argsHaveSpread = argumentsList.some((child) => child.spread);
     if (argsHaveSpread) {
       if (this.emitter.invokeArray === undefined) {
-        throw new DecoratorExpressionLiftingError(node.startToken, "call spread requires an invoke-array emitter");
+        throw new DecoratorExpressionLiftingError(tokenIndex, "call spread requires an invoke-array emitter");
       }
-      const array = this.argumentsArray(node.children.slice(1));
+      const array = this.argumentsArray(argumentsList);
       return {
-        statements: [...callee.statements, ...array.statements],
+        statements: array.statements,
         expression: isSuper ? ["super(...", ...array.expression, ")"] :
-          this.emitter.invokeArray(callee.expression, reference.receiver, array.expression),
+          this.emitter.invokeArray(callee, receiver, array.expression),
       };
     }
-    const args = this.arguments(node.children.slice(1));
+    const args = this.arguments(argumentsList);
     if (directEval) {
       if (args.spread || this.emitter.directEval === undefined) {
-        throw new DecoratorExpressionLiftingError(calleeNode.startToken,
+        throw new DecoratorExpressionLiftingError(tokenIndex,
           "direct eval requires a direct-eval emitter and non-spread arguments");
       }
       return {
@@ -878,9 +1028,9 @@ class ExpressionEmitter<Fragment> {
       };
     }
     return {
-      statements: [...callee.statements, ...args.statements],
+      statements: args.statements,
       expression: isSuper ? ["super(", ...this.join(args.values), ")"] :
-        this.emitter.invoke(callee.expression, reference.receiver, args.values),
+        this.emitter.invoke(callee, receiver, args.values),
     };
   }
 

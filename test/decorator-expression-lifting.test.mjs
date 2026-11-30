@@ -4,6 +4,9 @@ import {createRequire} from "node:module";
 import {fileURLToPath} from "node:url";
 import {runInNewContext} from "node:vm";
 import {build} from "esbuild";
+import ts from "typescript-5.9-oracle";
+
+assert.equal(ts.version, "5.9.3", "decorator runtime oracle is pinned to TypeScript 5.9.3");
 
 const {outputFiles} = await build({
   stdin: {
@@ -176,6 +179,45 @@ async function differential(expression, setup = "", inspect = "answer") {
   const actual = await execute(source);
   assert.deepEqual(actual, expected);
   return actual;
+}
+
+async function assertOptionalConformance(source, expected, label) {
+  assert.deepEqual(await execute(source.replaceAll("@identity ", ""), false), expected, `${label}: native`);
+  const compiled = ts.transpileModule(source, {
+    fileName: "decorator-optional.ts",
+    reportDiagnostics: true,
+    compilerOptions: {
+      target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.None,
+      experimentalDecorators: false,
+      useDefineForClassFields: true,
+    },
+  });
+  assert.deepEqual((compiled.diagnostics ?? []).filter((diagnostic) =>
+    diagnostic.category === ts.DiagnosticCategory.Error,
+  ), [], `${label}: TypeScript diagnostics`);
+  assert.deepEqual(await execute(compiled.outputText, false), expected, `${label}: TypeScript`);
+  assert.deepEqual(await execute(source), expected, `${label}: lifting`);
+  assert.deepEqual(await execute(transformWithAnchors(source), false), expected, `${label}: public transform`);
+}
+
+async function optionalDifferential(
+  label,
+  expression,
+  setup,
+  expected,
+  inspect = 'answer===undefined?"<undefined>":answer',
+) {
+  const source = `(() => {"use strict";const events=[];const sentinel={};
+    function identity(value){return value;}${setup}
+    try {
+      /*anchor*/const answer=/*lift*/${expression}/*end*/;
+      return {events,value:${inspect}};
+    } catch(error) {
+      return {events,error:{name:error?.name??null,sentinel:error===sentinel}};
+    }
+  })()`;
+  await assertOptionalConformance(source, expected, label);
 }
 
 test("keeps lexical this, arguments and new.target in the enclosing async scope", async () => {
@@ -427,6 +469,258 @@ test("optional sibling expressions preserve getters, branch selection and coerci
   }
 });
 
+test("optional member and call chains preserve getters, receivers and nullish checks", async () => {
+  const target = `@identity class C extends (events.push("class"),Object) {}`;
+  const member = `receiver?.method(events.push("arg"),${target})`;
+  const call = `receiver.method?.(events.push("arg"),${target})`;
+  const receiver = `const receiver={get method(){events.push("get");return function(first,Class){
+    events.push(this===receiver);return Class.name;
+  };}};`;
+  for (const [label, expression, setup, expected] of [
+    ["null member base", member, `const receiver=null;`, {events:[],value:"<undefined>"}],
+    ["member call", member, receiver, {events:["get","arg","class",true],value:"C"}],
+    ["null optional callee", call, `const receiver={get method(){events.push("get");return null;}};`,
+      {events:["get"],value:"<undefined>"}],
+    ["optional call", call, receiver, {events:["get","arg","class",true],value:"C"}],
+    ["parenthesized optional call", `(receiver?.method)?.(events.push("arg"),${target})`, receiver,
+      {events:["get","arg","class",true],value:"C"}],
+    ["bare optional call", `callable?.(${target})`,
+      `function callable(Class){events.push(this===undefined);return Class.name;}`,
+      {events:["class",true],value:"C"}],
+    ["decorated chain base", `(@identity class Base extends (events.push("class"),Object) {
+      static get value(){events.push(this.name);return 42;}
+    })?.value`, "", {events:["class","Base"],value:42}],
+    ["binary ancestor", `1+receiver?.method(${target})`, `const receiver={method(){return 2;}};`,
+      {events:["class"],value:3}],
+    ["conditional ancestor", `flag?receiver?.method(${target}):null`, `const flag=false;const receiver=null;`,
+      {events:[],value:null}],
+    ["unary ancestor", `!receiver?.method(${target})`, `const receiver=null;`, {events:[],value:true}],
+  ]) {
+    await optionalDifferential(label, expression, setup, expected);
+  }
+});
+
+test("optional computed chains coerce keys and evaluate multiple targets only in taken segments", async () => {
+  const computed = `receiver?.[key](@identity class C extends (events.push("class"),Object) {})`;
+  const keySetup = `const key={[Symbol.toPrimitive](hint){events.push("key:"+hint);return "method";}};`;
+  const receiver = `const receiver={get method(){events.push("get");return function(Class){
+    events.push(this===receiver);return Class.name;
+  };}};`;
+  const key = `(@identity class Key extends (events.push("key-class"),Object) {
+    static [Symbol.toPrimitive](hint){events.push("coerce:"+hint);return "method";}
+  })`;
+  const target = `@identity class Arg extends (events.push("arg-class"),Object) {}`;
+  for (const [label, expression, setup, expected] of [
+    ["skipped computed call", computed, `${keySetup}const receiver=null;`, {events:[],value:"<undefined>"}],
+    ["computed call", computed, `${keySetup}${receiver}`,
+      {events:["key:string","get","class",true],value:"C"}],
+    ["skipped decorated key", `receiver?.[${key}]`, `const receiver=null;`, {events:[],value:"<undefined>"}],
+    ["decorated key", `receiver?.[${key}]`, `const receiver={get method(){events.push("get");return 23;}};`,
+      {events:["key-class","coerce:string","get"],value:23}],
+    ["skipped multiple targets", `receiver?.[${key}](${target})`, `const receiver=null;`,
+      {events:[],value:"<undefined>"}],
+    ["multiple targets", `receiver?.[${key}](${target})`, receiver,
+      {events:["key-class","coerce:string","get","arg-class",true],value:"Arg"}],
+    ["second optional segment", `receiver?.method(${target})?.[${key}]`,
+      `const receiver={method(){events.push(this===receiver);return null;}};`,
+      {events:["arg-class",true],value:"<undefined>"}],
+  ]) {
+    await optionalDifferential(label, expression, setup, expected);
+  }
+});
+
+test("parentheses terminate optional chains without discarding member call receivers", async () => {
+  const key = `(@identity class Key extends (events.push("class"),Object) {}).name`;
+  const target = `@identity class Arg extends (events.push("class"),Object) {}`;
+  const failure = {events:["class"],error:{name:"TypeError",sentinel:false}};
+  for (const [label, expression, setup, expected] of [
+    ["continuous computed access", `receiver?.child[${key}]`, `const receiver=null;`,
+      {events:[],value:"<undefined>"}],
+    ["parenthesized computed access", `(receiver?.child)[${key}]`, `const receiver=null;`, failure],
+    ["continuous call", `receiver?.method(${target})`, `const receiver=null;`, {events:[],value:"<undefined>"}],
+    ["parenthesized call", `(receiver?.method)(${target})`, `const receiver=null;`, failure],
+    ["parenthesized receiver", `(receiver?.method)(${target})`,
+      `const receiver={get method(){events.push("get");return function(Class){
+        events.push(this===receiver);return Class.name;
+      };}};`, {events:["get","class",true],value:"Arg"}],
+  ]) {
+    await optionalDifferential(label, expression, setup, expected);
+  }
+});
+
+test("delete optional chains preserve property references without invoking getters", async () => {
+  const key = `(@identity class Key extends (events.push("class"),Object) {
+    static [Symbol.toPrimitive](hint){events.push("coerce:"+hint);return "value";}
+  })`;
+  for (const [label, expression, setup, expected, inspect] of [
+    ["null delete", `delete receiver?.[${key}]`, `const receiver=null;`, {events:[],value:true}, "answer"],
+    ["accessor delete", `delete receiver?.[${key}]`,
+      `const receiver={get value(){events.push("get");throw sentinel;}};`,
+      {events:["class","coerce:string"],value:[true,false]}, '[answer,Object.hasOwn(receiver,"value")]'],
+    ["proxy delete", `delete receiver?.[${key}]`,
+      `const receiver=new Proxy({value:23},{get(){events.push("get");throw sentinel;},
+        deleteProperty(target,key){events.push("delete:"+key);return Reflect.deleteProperty(target,key);}});`,
+      {events:["class","coerce:string","delete:value"],value:true}, "answer"],
+  ]) {
+    await optionalDifferential(label, expression, setup, expected, inspect);
+  }
+});
+
+test("optional chains retain throw identities and skip only nullish evaluation", async () => {
+  const target = `@identity class C extends (events.push("class"),Object) {}`;
+  const member = `receiver?.method(events.push("arg"),${target})`;
+  const call = `receiver.method?.(events.push("arg"),${target})`;
+  const throwing = `receiver?.method(@identity class C extends (events.push("class"),(()=>{throw sentinel;})()) {})`;
+  for (const [label, expression, setup, expected] of [
+    ["getter throw", member, `const receiver={get method(){events.push("get");throw sentinel;}};`,
+      {events:["get"],error:{name:null,sentinel:true}}],
+    ["null nonoptional callee", member, `const receiver={get method(){events.push("get");return null;}};`,
+      {events:["get","arg","class"],error:{name:"TypeError",sentinel:false}}],
+    ["noncallable optional callee", call, `const receiver={get method(){events.push("get");return 23;}};`,
+      {events:["get","arg","class"],error:{name:"TypeError",sentinel:false}}],
+    ["falsy optional callee", call, `const receiver={method:0};`,
+      {events:["arg","class"],error:{name:"TypeError",sentinel:false}}],
+    ["falsy optional base", member, `const receiver=0;`,
+      {events:["arg","class"],error:{name:"TypeError",sentinel:false}}],
+    ["skipped throwing class", throwing, `const receiver=null;`, {events:[],value:"<undefined>"}],
+    ["throwing class", throwing, `const receiver={get method(){events.push("get");return ()=>{};}};`,
+      {events:["get","class"],error:{name:null,sentinel:true}}],
+  ]) {
+    await optionalDifferential(label, expression, setup, expected);
+  }
+});
+
+test("optional eval is indirect and optional spreads preserve iterator evaluation", async () => {
+  await optionalDifferential("indirect optional eval", `eval?.("marker",@identity class C extends (events.push("class"),Object) {})`,
+    `globalThis.marker="global";const marker="local";`, {events:["class"],value:"global"});
+  const expression = `receiver?.method(...iterable,@identity class C extends (events.push("class"),Object) {})`;
+  const iterable = `const iterable={*[Symbol.iterator](){events.push("start");yield 1;yield 2;events.push("end");}};`;
+  await optionalDifferential("skipped optional spread", expression, `${iterable}const receiver=null;`,
+    {events:[],value:"<undefined>"});
+  await optionalDifferential("optional spread", expression, `${iterable}
+    const receiver={get method(){events.push("get");return function(...values){
+      events.push(this===receiver);return [values[0],values[1],values[2].name];
+    };}};`, {events:["get","start","end","class",true],value:[1,2,"C"]});
+});
+
+test("optional chains keep await and yield in their enclosing lexical scopes", async () => {
+  const awaited = (skipped) => `(async function main(){
+    const events=[];const outer=this;const args=arguments;function identity(value){return value;}
+    const receiver=${skipped ? "null" : `{get method(){events.push("get");return function(Class){
+      events.push(this===receiver);return arguments[1].name;
+    };}}`};
+    /*anchor*/const answer=/*lift*/receiver?.method(
+      await (events.push(this===outer,args===arguments,new.target===undefined,"await"),Promise.resolve(1)),
+      @identity class C extends (events.push("class"),Object) {})/*end*/;
+    return {events,value:answer===undefined?"<undefined>":answer};
+  }).call({})`;
+  await assertOptionalConformance(awaited(true), {events:[],value:"<undefined>"}, "skipped optional await");
+  await assertOptionalConformance(awaited(false), {events:["get",true,true,true,"await","class",true],value:"C"}, "optional await");
+
+  const yielded = (skipped) => `(() => {
+    const events=[];const outer={};function identity(value){return value;}
+    function* main(){
+      const receiver=${skipped ? "null" : `{get method(){events.push("get");return function(Class){
+        events.push(this===receiver);return arguments[1].name;
+      };}}`};
+      /*anchor*/const answer=/*lift*/receiver?.method(
+        (events.push(this===outer,arguments[0]==="arg",new.target===undefined),yield "argument"),
+        @identity class C extends (events.push("class"),Object) {})/*end*/;
+      return answer===undefined?"<undefined>":answer;
+    }
+    const iterator=main.call(outer,"arg");const first=iterator.next();
+    events.push([first.value,first.done]);
+    if(first.done)return {events,value:first.value};
+    const last=iterator.next(Object);return {events,value:last.value,done:last.done};
+  })()`;
+  await assertOptionalConformance(yielded(true), {events:[["<undefined>",true]],value:"<undefined>"}, "skipped optional yield");
+  await assertOptionalConformance(yielded(false), {
+    events:["get",true,true,true,["argument",false],"class",true],value:"C",done:true,
+  }, "optional yield");
+});
+
+test("TypeScript non-null assertions preserve continuous optional chain boundaries", () => {
+  const target = `@identity class C extends (events.push("class"),Object) {}`;
+  for (const [expression, inspect, nullishThrows] of [
+    [`receiver?.method!(${target})`, 'answer===undefined?"<undefined>":answer.name', false],
+    [`receiver?.method(${target})!.name`, 'answer===undefined?"<undefined>":answer', false],
+    [`(receiver?.method)!(${target})`, 'answer.name', true],
+    [`(receiver?.method)!?.(${target})`, 'answer===undefined?"<undefined>":answer.name', false],
+  ]) {
+    for (const skipped of [false, true]) {
+      const source = `(() => {const events=[];function identity(value){return value;}
+        const receiver=${skipped ? "null" : `{get method(){events.push("get");return function(Class){
+          events.push(this===receiver);return Class;
+        };}}`};
+        try {const answer=${expression};return {events,value:${inspect}};}
+        catch(error){return {events,error:error.name};}
+      })()`;
+      const expected = skipped ? nullishThrows ? {events:["class"],error:"TypeError"} :
+        {events:[],value:"<undefined>"} : {events:["get","class",true],value:"C"};
+      const compiled = ts.transpileModule(source, {
+        fileName:"decorator-optional-types.ts", reportDiagnostics:true,
+        compilerOptions:{target:ts.ScriptTarget.ES2022,experimentalDecorators:false},
+      });
+      assert.deepEqual((compiled.diagnostics ?? []).filter((diagnostic) =>
+        diagnostic.category === ts.DiagnosticCategory.Error,
+      ), [], expression);
+      const oracle = runInNewContext(compiled.outputText, {}, {timeout:1000});
+      assert.deepEqual(JSON.parse(JSON.stringify(oracle)), expected, `${expression}: TypeScript`);
+      const native = source.replaceAll("@identity ", "").replaceAll("!", "");
+      assert.deepEqual(JSON.parse(JSON.stringify(runInNewContext(native, {}, {timeout:1000}))), expected,
+        `${expression}: native`);
+      const actual = transformWithSucrase(source, {transforms:["typescript"]}).code;
+      assert.deepEqual(JSON.parse(JSON.stringify(runInNewContext(actual, {}, {timeout:1000}))), expected,
+        `${expression}: public transform`);
+    }
+  }
+});
+
+test("dynamic imports remain atomic optional chain bases and retain promise receivers", async () => {
+  const specifier = JSON.stringify("data:text/javascript,export const value=42");
+  const key = `(@identity class then extends (events.push("class"),Object) {}).name`;
+  for (const [expression, expected] of [
+    [`import((events.push("import"),${specifier}))?.[${key}]`,
+      {events:["import","class"],value:"function"}],
+    [`import((events.push("import"),${specifier}))?.[${key}](namespace=>{
+      events.push("then");return namespace.value;
+    })`, {events:["import","class","then"],value:42}],
+    [`import((events.push("import"),${specifier}),(events.push("options"),{}))?.[${key}](namespace=>{
+      events.push("then");return namespace.value;
+    })`, {events:["import","options","class","then"],value:42}],
+  ]) {
+    const source = `const observed=(async () => {
+      const events=[];function identity(value){return value;}
+      /*anchor*/const answer=/*lift*/${expression}/*end*/;
+      return {events,value:typeof answer==="function"?typeof answer:await answer};
+    })();`;
+    const executeImport = async (code) => JSON.parse(JSON.stringify(await new Function(
+      `${runtime}${code}\nreturn observed;`,
+    )()));
+    assert.deepEqual(await executeImport(source.replaceAll("@identity ", "")), expected, "native");
+    const compiled = ts.transpileModule(source, {
+      fileName:"decorator-optional-import.ts",reportDiagnostics:true,
+      compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,experimentalDecorators:false},
+    });
+    assert.deepEqual((compiled.diagnostics ?? []).filter((diagnostic) =>
+      diagnostic.category === ts.DiagnosticCategory.Error,
+    ), [], "TypeScript diagnostics");
+    assert.deepEqual(await executeImport(compiled.outputText), expected, "TypeScript");
+    assert.deepEqual(await executeImport(transform(source).code), expected, "lifting");
+    assert.deepEqual(await executeImport(transformWithAnchors(source)), expected, "public transform");
+  }
+  for (const expression of [
+    `import((@identity class C {}).name)?.then`,
+    `import((@identity class C {}))?.name`,
+    `(import((@identity class C {})))?.name`,
+    `(import((@identity class C {}))).then?.(value=>value)`,
+  ]) {
+    const unsupported = `/*anchor*/const answer=/*lift*/${expression}/*end*/;`;
+    assert.throws(() => transform(unsupported), /decorated dynamic import arguments/);
+    assert.throws(() => transformWithAnchors(unsupported), /decorated dynamic import arguments/);
+  }
+});
+
 test("object literals preserve computed-key coercion, source order, and inferred names", async () => {
   const source = `(() => {
     const events=[];const key={ [Symbol.toPrimitive](hint){events.push("key:"+hint);return "named";} };
@@ -496,6 +790,53 @@ test("preserves super callee receiver and private member calls", async () => {
   assert.deepEqual(await execute(privateSource), [42, "C"]);
 });
 
+test("computed super references preserve this binding, mutable bases and delete boundaries", async () => {
+  const key = `(@identity class Target extends (events.push("class"),Object) {}).name`;
+  for (const initialized of [false, true]) {
+    for (const [expression, before, after] of [
+      [`super[${key}](37)`, ["ReferenceError"], ["class","owner",37]],
+      [`super[${key}]?.(37)`, ["ReferenceError"], ["class","owner",37]],
+      [`delete super[${key}]`, ["class","ReferenceError"], ["class","ReferenceError"]],
+      [`delete (super[${key}])`, ["class","ReferenceError"], ["class","ReferenceError"]],
+      [`delete super[${key}]?.tail`, ["ReferenceError"], ["class",true]],
+    ]) {
+      const source = `(() => {
+        const events=[];function identity(value){return value;}
+        class Parent {Target(value){events.push(this.tag);return value;}}
+        class Child extends Parent {constructor(){
+          ${initialized ? 'super();this.tag="owner";' : ""}
+          try {
+            /*anchor*/const answer=/*lift*/${expression}/*end*/;
+            events.push(answer===undefined?"<undefined>":answer);
+          }catch(error){events.push(error.name);}
+          ${initialized ? "" : "super();"}
+        }}
+        new Child();return events;
+      })()`;
+      await assertOptionalConformance(source, initialized ? after : before,
+        `${initialized ? "after" : "before"} super(): ${expression}`);
+    }
+  }
+  for (const optional of [false, true]) {
+    const source = `(() => {
+      const events=[];function identity(value){return value;}
+      const replacement={Target(value){events.push(this.tag,"new");return value;}};
+      class Parent {Target(){events.push("old");}}
+      class Child extends Parent {
+        tag="owner";
+        run(){
+          /*anchor*/const answer=/*lift*/super[(@identity class Target extends
+            (events.push("class"),Object.setPrototypeOf(Child.prototype,replacement),Object) {}).name]${optional ? "?." : ""}(37)/*end*/;
+          return {events,answer};
+        }
+      }
+      return new Child().run();
+    })()`;
+    await assertOptionalConformance(source, {events:["class","owner","new"],answer:37},
+      `${optional ? "optional" : "ordinary"} super call resolves its base after the computed key`);
+  }
+});
+
 test("assignments retain reference evaluation, coercion and setter order", async () => {
   for (const operator of ["=", "+=", "&&=", "||=", "??="]) {
     await differential(
@@ -536,32 +877,15 @@ test("opaque mapped fragments survive lifting without being stringified", () => 
   assert.ok(output.lifted.expression.some((fragment) => typeof fragment === "object" && fragment.code === "+"));
 });
 
-test("unsupported scope, optional, spread and direct eval ancestors fail explicitly", () => {
-  const optionalExpressions = [
-    `object?.method(@identity class C {})`,
-    `object.method?.(@identity class C {})`,
-    `object?.[(@identity class C {}).name]`,
-    `(@identity class C {})?.name`,
-    `1+object?.method(@identity class C {})`,
-    `flag?object?.method(@identity class C {}):null`,
-    `!object?.method(@identity class C {})`,
-  ];
+test("unsupported scope, object spread and tagged template ancestors fail explicitly", () => {
   for (const expression of [
     `()=>@identity class C {}`,
     `({...value,classValue:@identity class C {}})`,
     "tag`before${@identity class C {}}after`",
-    ...optionalExpressions,
   ]) {
     assert.throws(
       () => transform(`/*anchor*/const answer=/*lift*/${expression}/*end*/;`),
       DecoratorExpressionLiftingError,
-      expression,
-    );
-  }
-  for (const expression of optionalExpressions) {
-    assert.throws(
-      () => transformWithAnchors(`const answer=${expression};`),
-      (error) => error?.name === "DecoratorExpressionLiftingError" && /optional/.test(error.message),
       expression,
     );
   }
