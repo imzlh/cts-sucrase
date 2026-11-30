@@ -400,6 +400,33 @@ test("preserves expression evaluation and short-circuit branches", async () => {
   }
 });
 
+test("optional sibling expressions preserve getters, branch selection and coercion", async () => {
+  const nullish = `maybe?.x ?? (@identity class C extends (events.push("class"),Object) {}).name`;
+  const and = `maybe?.x && (@identity class C extends (events.push("class"),Object) {}).name`;
+  const conditional = `flag?maybe?.x:(@identity class C extends (events.push("class"),Object) {}).name`;
+  const binary = `maybe?.x + (@identity class C extends (events.push("class"),Object) {
+    static [Symbol.toPrimitive](){events.push("class-coerce");return "class";}
+  })`;
+  const getter = `const maybe={get x(){events.push("get");return "kept";}};`;
+  for (const [expression, setup, expected] of [
+    [nullish, `const maybe=null;`, {events:["class"],value:"C"}],
+    [nullish, getter, {events:["get"],value:"kept"}],
+    [and, getter, {events:["get","class"],value:"C"}],
+    [and, `const maybe={get x(){events.push("get");return false;}};`, {events:["get"],value:false}],
+    [conditional, `${getter}const flag=true;`, {events:["get"],value:"kept"}],
+    [conditional, `${getter}const flag=false;`, {events:["class"],value:"C"}],
+    [binary, `const maybe={get x(){events.push("get");return {
+      [Symbol.toPrimitive](){events.push("left-coerce");return 7;}
+    };}};`, {events:["get","class","left-coerce","class-coerce"],value:"7class"}],
+  ]) {
+    assert.deepEqual(await differential(expression, setup), expected, expression);
+    assert.deepEqual(executeTransformed(`
+      const events=[];function identity(value){return value;}${setup}
+      const answer=${expression};globalThis.result={events,value:answer};
+    `), expected, expression);
+  }
+});
+
 test("object literals preserve computed-key coercion, source order, and inferred names", async () => {
   const source = `(() => {
     const events=[];const key={ [Symbol.toPrimitive](hint){events.push("key:"+hint);return "named";} };
@@ -510,15 +537,31 @@ test("opaque mapped fragments survive lifting without being stringified", () => 
 });
 
 test("unsupported scope, optional, spread and direct eval ancestors fail explicitly", () => {
+  const optionalExpressions = [
+    `object?.method(@identity class C {})`,
+    `object.method?.(@identity class C {})`,
+    `object?.[(@identity class C {}).name]`,
+    `(@identity class C {})?.name`,
+    `1+object?.method(@identity class C {})`,
+    `flag?object?.method(@identity class C {}):null`,
+    `!object?.method(@identity class C {})`,
+  ];
   for (const expression of [
     `()=>@identity class C {}`,
-    `object?.method(@identity class C {})`,
     `({...value,classValue:@identity class C {}})`,
     "tag`before${@identity class C {}}after`",
+    ...optionalExpressions,
   ]) {
     assert.throws(
       () => transform(`/*anchor*/const answer=/*lift*/${expression}/*end*/;`),
       DecoratorExpressionLiftingError,
+      expression,
+    );
+  }
+  for (const expression of optionalExpressions) {
+    assert.throws(
+      () => transformWithAnchors(`const answer=${expression};`),
+      (error) => error?.name === "DecoratorExpressionLiftingError" && /optional/.test(error.message),
       expression,
     );
   }

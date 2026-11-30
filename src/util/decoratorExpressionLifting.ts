@@ -355,8 +355,6 @@ class ExpressionParser {
         operatorToken: assignment,
       };
     }
-    const optional = top.find((index) => this.tokens[index].type === tt.questionDot);
-    if (optional !== undefined) return this.fail(optional, "optional chains need a dedicated emitter");
     if (this.tokens[start].type === tt._yield) {
       const argument = this.tokens[start + 1]?.type === tt.star ? start + 2 : start + 1;
       return {
@@ -415,6 +413,8 @@ class ExpressionParser {
         property: {startToken: start, endToken: start + 1},
       };
     }
+    const optional = top.find((index) => this.tokens[index].type === tt.questionDot);
+    if (optional !== undefined) return this.fail(optional, "optional chains need a dedicated emitter");
     const member = this.member(range);
     if (member !== null) return member;
     const last = this.tokens[end - 1];
