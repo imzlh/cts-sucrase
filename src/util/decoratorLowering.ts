@@ -53,12 +53,6 @@ export function createDecoratorLoweringPlans(
   return {byStartToken, byClassToken, byDecoratorToken};
 }
 
-export function decoratorLoweringError(plan: DecoratorLoweringPlan): Error {
-  return new Error(
-    `Standard decorators cannot be transformed by Sucrase at offset ${plan.decoratedClass.start}.`,
-  );
-}
-
 export function unsupportedDecoratorLoweringError(plan: DecoratorLoweringPlan, reason: string): Error {
   return new Error(
     `Standard decorators cannot be transformed by Sucrase at offset ${plan.decoratedClass.start}: ${reason}.`,
