@@ -38,7 +38,7 @@ export function createElementAccessCode(
     ? ""
     : 'if (receiver === null || (typeof receiver !== "object" && typeof receiver !== "function")) throw new TypeError("Object expected");';
   if (kind !== "setter") {
-    entries.push(`get: receiver => {${checkReceiver}return receiver${member};}`);
+    entries.push(`get: receiver => receiver${member}`);
   }
   if (kind === "field" || kind === "accessor" || kind === "setter") {
     entries.push(`set: (receiver, value) => {${checkReceiver}receiver${member} = value;}`);

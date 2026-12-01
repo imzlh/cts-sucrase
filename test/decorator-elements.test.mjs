@@ -35,13 +35,17 @@ test('public access follows live properties, inherited keys, and element capabil
   assert.deepEqual(Object.keys(createPublicAccess('setter', key)), ['has', 'set']);
 });
 
-test('public access rejects primitive receivers and failed assignments', () => {
+test('public access reads boxed primitive receivers and rejects invalid has/set receivers', () => {
   const access = createPublicAccess('field', 'length');
+  for (const receiver of [null, undefined]) {
+    assert.throws(() => access.get(receiver), TypeError);
+  }
   for (const receiver of [null, undefined, false, 2, 'value', Symbol('value'), 1n]) {
     assert.throws(() => access.has(receiver), TypeError);
-    assert.throws(() => access.get(receiver), TypeError);
     assert.throws(() => access.set(receiver, 1), TypeError);
   }
+  assert.equal(access.get('value'), 5);
+  assert.equal(access.get(false), undefined);
   assert.throws(() => access.set(Object.freeze({length: 1}), 2), TypeError);
   function receiver() {}
   assert.equal(access.get(receiver), 0);

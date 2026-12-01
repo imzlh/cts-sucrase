@@ -934,6 +934,23 @@ test('optional computed member decorator short-circuits its key for a nullish re
   assert.deepEqual(actual, {events: ['host'], errorName: 'TypeError'});
 });
 
+test('public decorator access getters box primitive receivers like TypeScript 5.9', async () => {
+  const source = `
+    let access;
+    function capture(value, context) { access = context.access; return value; }
+    class Subject { @capture length = 0; }
+    globalThis.__decoratorResult = {
+      stringLength: access.get('value'),
+      absentPropertyIsUndefined: access.get(false) === undefined,
+      nullThrows: (() => { try { access.get(null); return false; } catch (error) { return error instanceof TypeError; } })(),
+    };
+  `;
+  const oracle = run(compileWithTypeScript(source));
+  const actual = run(await compileWithSucrase(source));
+  assert.deepEqual(actual, oracle);
+  assert.deepEqual(actual, {stringLength: 5, absentPropertyIsUndefined: true, nullThrows: true});
+});
+
 for (const fixture of invalidFixtures) {
   test(`Stage-3 decorators match TypeScript 5.9 runtime errors: ${fixture.name}`, async () => {
     const oracle = runOutcome(compileWithTypeScript(fixture.source));
