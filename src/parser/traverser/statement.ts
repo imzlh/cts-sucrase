@@ -579,7 +579,7 @@ function parseDecorator(): void {
       continue;
     }
     if (eat(tt.questionDot)) {
-      if (isSuperAtom) {
+      if (isSuperAtom && !superSuffix) {
         unexpected("'super' must be followed by an argument list or member access.");
         break;
       }

@@ -617,6 +617,27 @@ test("preserves TypeScript 5.9 decorator expression boundaries", () => {
   }
 });
 
+test("matches TypeScript optional super decorator suffix parsing", () => {
+  const validSources = [
+    "@super.foo?.bar class Example {}",
+    "class Example { @super.foo?.bar method() {} }",
+  ];
+  for (const source of validSources) {
+    assert.deepEqual(getTypeScriptDecoratorDiagnostics(source), [], source);
+    assert.doesNotThrow(() => parseFile(source), source);
+  }
+
+  const invalidSources = [
+    "@super?.foo class Example {}",
+    "class Example { @super?.foo method() {} }",
+  ];
+  for (const source of invalidSources) {
+    assert.ok(ts.createSourceFile("decorator-super.ts", source, ts.ScriptTarget.Latest, true)
+      .parseDiagnostics.length > 0, source);
+    assert.throws(() => parseFile(source), SyntaxError, source);
+  }
+});
+
 test("supports non-null assertions in class and member decorators", () => {
   for (const [source, expression] of [
     ["@factory! class Example {}", "factory!"],
