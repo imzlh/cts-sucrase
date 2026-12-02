@@ -91,6 +91,39 @@ test("generic tagged-template decorators erase type arguments and retain tag syn
   assert.doesNotMatch(memberDecorator, /<T>/);
 });
 
+test("rejects tagged templates directly attached to optional-chain decorators", () => {
+  for (const expression of [
+    "owner?.tag`x`",
+    "owner?.[key]`x`",
+    "factory?.()`x`",
+    "factory<T>?.[key]`x`",
+    "factory?.<T>()`x`",
+  ]) {
+    for (const source of [
+      `@${expression} class Subject {}`,
+      `class Subject { @${expression} method() {} }`,
+    ]) {
+      assert.throws(() => transform(source), /Invalid tagged template on optional chain/, source);
+    }
+  }
+});
+
+test("preserves fully grouped tagged decorators after optional chains", () => {
+  const sources = [
+    "((owner?.tag)`x`)",
+    "((owner?.[key])`x`)",
+    "((factory?.())`x`)",
+    "((factory?.<T>())`x`)",
+  ].flatMap(expression => [
+    `const owner = {tag() {return value => value;}}; const key = "tag"; @${expression} class Subject {}`,
+    `const owner = {tag() {return value => value;}}; const key = "tag"; @${expression} class Subject { @identity method() {} } function identity(value) {return value;}`,
+  ]);
+
+  for (const source of sources) {
+    assert.doesNotThrow(() => transform(source), source);
+  }
+});
+
 test("angle-bracket assertions and email-like comments transform without decorator lowering", () => {
   const output = transform("export const value = <number>1; // contact a@b\n");
 

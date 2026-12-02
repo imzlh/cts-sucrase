@@ -23,7 +23,7 @@ function parseDecorated(source) {
   return parseFile(source).decoratedClasses;
 }
 
-function getTypeScriptDecoratorDiagnostics(source) {
+function getTypeScriptDecoratorDiagnostics(source, codes = [1206, 8038]) {
   const fileName = "/virtual/decorator-oracle.ts";
   const options = {
     experimentalDecorators: false,
@@ -44,7 +44,7 @@ function getTypeScriptDecoratorDiagnostics(source) {
   host.fileExists = name => name === fileName || fileExists(name);
   host.readFile = name => name === fileName ? source : readFile(name);
   const program = ts.createProgram([fileName], options, host);
-  return ts.getPreEmitDiagnostics(program).filter(diagnostic => [1206, 8038].includes(diagnostic.code));
+  return ts.getPreEmitDiagnostics(program).filter(diagnostic => codes.includes(diagnostic.code));
 }
 
 test("records decorated class declarations and members from parser branches", () => {
@@ -694,6 +694,44 @@ test("matches TypeScript generic optional-chain decorator boundaries", () => {
         source,
       );
       assert.equal(source.slice(decorator.expressionStart, decorator.expressionEnd), expression, source);
+    }
+  }
+});
+
+test("rejects tagged templates directly attached to optional-chain decorators", () => {
+  for (const expression of [
+    "owner?.tag`x`",
+    "owner?.[key]`x`",
+    "factory?.()`x`",
+    "factory<T>?.[key]`x`",
+    "factory?.<T>()`x`",
+  ]) {
+    for (const source of [
+      `@${expression} class Subject {}`,
+      `class Subject { @${expression} method() {} }`,
+    ]) {
+      assert.ok(
+        getTypeScriptDecoratorDiagnostics(source, [1358]).some(diagnostic => diagnostic.code === 1358),
+        source,
+      );
+      assert.throws(() => parseDecorated(source), SyntaxError, source);
+    }
+  }
+});
+
+test("accepts tagged decorator expressions grouped after optional chains", () => {
+  for (const expression of [
+    "((owner?.tag)`x`)",
+    "((owner?.[key])`x`)",
+    "((factory?.())`x`)",
+    "((factory?.<T>())`x`)",
+  ]) {
+    for (const source of [
+      `@${expression} class Subject {}`,
+      `class Subject { @${expression} method() {} }`,
+    ]) {
+      assert.deepEqual(getTypeScriptDecoratorDiagnostics(source, [1358]), [], source);
+      assert.doesNotThrow(() => parseDecorated(source), source);
     }
   }
 });

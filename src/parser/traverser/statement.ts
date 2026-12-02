@@ -610,6 +610,10 @@ function parseDecorator(): void {
         unexpected("'super' must be followed by an argument list or member access.");
         break;
       }
+      if (state.tokens[startTokenIndex].isOptionalChainStart) {
+        unexpected("Invalid tagged template on optional chain");
+        break;
+      }
       parseTemplate();
       continue;
     }
