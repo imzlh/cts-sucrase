@@ -659,21 +659,42 @@ test("supports non-null assertions in class and member decorators", () => {
   }
 });
 
-test("supports optional calls after decorator type arguments", () => {
-  for (const [source, expression] of [
-    ["@factory<T>?.() class Example {}", "factory<T>?.()"],
-    ["class Example { @factory<T>?.() method() {} }", "factory<T>?.()"],
-    ["@factory<T>?.<U>() class Example {}", "factory<T>?.<U>()"],
-    ["class Example { @factory<T>?.[key] method() {} }", "factory<T>?.[key]"],
-    ["@factory<T> /* comment */\n?.() class Example {}", "factory<T> /* comment */\n?.()"],
-  ]) {
-    const file = parseFile(source);
-    const decoratedClass = file.decoratedClasses[0];
-    const decorator = decoratedClass.elements.length === 0
-      ? decoratedClass.decorators[0]
-      : decoratedClass.elements[0].decorators[0];
-    assert.ok(decorator, source);
-    assert.equal(source.slice(decorator.expressionStart, decorator.expressionEnd), expression, source);
+test("matches TypeScript generic optional-chain decorator boundaries", () => {
+  const expressions = [
+    "factory<T>?.()",
+    "factory<T>?.<U>()",
+    "factory<T>?.[key]",
+    "factory<T>?.[key]()",
+    "factory<T>?.[key]!.member",
+    "factory<T> /* comment */\r\n?.[key]!()",
+    "factory<T> /* comment */\n?.()",
+  ];
+
+  for (const expression of expressions) {
+    for (const source of [
+      `@${expression} class Subject {}`,
+      `class Subject { @${expression} method() {} }`,
+    ]) {
+      const oracle = ts.createSourceFile("decorator-oracle.ts", source, ts.ScriptTarget.Latest, true);
+      assert.deepEqual(oracle.parseDiagnostics, [], source);
+      assert.deepEqual(getTypeScriptDecoratorDiagnostics(source), [], source);
+      const oracleClass = oracle.statements[0];
+      const oracleTarget = oracleClass.members.length === 0 ? oracleClass : oracleClass.members[0];
+      const [oracleDecorator] = ts.getDecorators(oracleTarget) ?? [];
+      assert.ok(oracleDecorator, source);
+
+      const [decoratedClass] = parseDecorated(source);
+      const decorator = decoratedClass.elements.length === 0
+        ? decoratedClass.decorators[0]
+        : decoratedClass.elements[0].decorators[0];
+      assert.ok(decorator, source);
+      assert.deepEqual(
+        [decorator.expressionStart, decorator.expressionEnd],
+        [oracleDecorator.expression.getStart(oracle), oracleDecorator.expression.end],
+        source,
+      );
+      assert.equal(source.slice(decorator.expressionStart, decorator.expressionEnd), expression, source);
+    }
   }
 });
 
@@ -694,16 +715,15 @@ test("supports generic tagged-template decorators", () => {
 });
 
 test("rejects invalid decorator atoms and bare TypeScript type arguments", () => {
-  for (const source of [
-    "@foo<Bar> class Example {}",
-    "@foo<Bar>?.member class Example {}",
-    "class Example { @foo<Bar> method() {} }",
-    "@await foo class Example {}",
-    "class Example { @await foo method() {} }",
-    "@super class Example {}",
-    "class Example { @super method() {} }",
-  ]) {
-    assert.throws(() => parseDecorated(source), undefined, source);
+  for (const expression of ["factory<T>", "factory<T>?.member", "await foo", "super"]) {
+    for (const source of [
+      `@${expression} class Subject {}`,
+      `class Subject { @${expression} method() {} }`,
+    ]) {
+      const oracle = ts.createSourceFile("decorator-oracle.ts", source, ts.ScriptTarget.Latest, true);
+      assert.ok(oracle.parseDiagnostics.length > 0, source);
+      assert.throws(() => parseDecorated(source), SyntaxError, source);
+    }
   }
 
   for (const source of [
