@@ -11,10 +11,6 @@ import {type TokenType, TokenType as tt} from "./types";
 
 const APOSTROPHE = "'";
 const QUOTATION_MARK = "\"";
-const LINE_FEED = "\n";
-const CARRIAGE_RETURN = "\r";
-const LINE_SEPARATOR = "\u2028";
-const PARAGRAPH_SEPARATOR = "\u2029";
 
 export enum IdentifierRole {
   Access,
@@ -525,16 +521,19 @@ function skipWhiteSpaceFrom(pos: number): number {
 }
 
 function findLineBreakIndex(start: number): number {
-  let index = input.length;
-  const lineFeedIndex = input.indexOf(LINE_FEED, start);
-  if (lineFeedIndex !== -1 && lineFeedIndex < index) index = lineFeedIndex;
-  const carriageReturnIndex = input.indexOf(CARRIAGE_RETURN, start);
-  if (carriageReturnIndex !== -1 && carriageReturnIndex < index) index = carriageReturnIndex;
-  const lineSeparatorIndex = input.indexOf(LINE_SEPARATOR, start);
-  if (lineSeparatorIndex !== -1 && lineSeparatorIndex < index) index = lineSeparatorIndex;
-  const paragraphSeparatorIndex = input.indexOf(PARAGRAPH_SEPARATOR, start);
-  if (paragraphSeparatorIndex !== -1 && paragraphSeparatorIndex < index) index = paragraphSeparatorIndex;
-  return index;
+  const inputLength = input.length;
+  for (let index = start; index < inputLength; index++) {
+    const code = input.charCodeAt(index);
+    if (
+      code === charCodes.lineFeed ||
+      code === charCodes.carriageReturn ||
+      code === charCodes.lineSeparator ||
+      code === charCodes.paragraphSeparator
+    ) {
+      return index;
+    }
+  }
+  return inputLength;
 }
 
 // Called at the end of every token. Sets various fields, and skips the space after the token, so
@@ -1003,12 +1002,19 @@ function readRegexp(): void {
 }
 
 function nextRegexpSpecialIndex(start: number, inClass: boolean): number {
-  const slashIndex = inClass ? -1 : input.indexOf("/", start);
-  let best = slashIndex === -1 ? input.length : slashIndex;
-  const slashEscapeIndex = input.indexOf("\\", start);
-  if (slashEscapeIndex !== -1 && slashEscapeIndex < best) best = slashEscapeIndex;
-  const bracketIndex = input.indexOf(inClass ? "]" : "[", start);
-  return bracketIndex !== -1 && bracketIndex < best ? bracketIndex : best;
+  const inputLength = input.length;
+  const bracketCode = inClass ? charCodes.rightSquareBracket : charCodes.leftSquareBracket;
+  for (let index = start; index < inputLength; index++) {
+    const code = input.charCodeAt(index);
+    if (
+      code === charCodes.backslash ||
+      code === bracketCode ||
+      (!inClass && code === charCodes.slash)
+    ) {
+      return index;
+    }
+  }
+  return inputLength;
 }
 
 /**
@@ -1160,18 +1166,18 @@ function readTmplToken(): void {
 }
 
 function nextTemplateSpecialIndex(start: number): number {
-  const quoteIndex = input.indexOf("`", start);
-  let best = quoteIndex === -1 ? input.length : quoteIndex;
-  const slashIndex = input.indexOf("\\", start);
-  if (slashIndex !== -1 && slashIndex < best) best = slashIndex;
-  let dollarIndex = input.indexOf("$", start);
-  while (dollarIndex !== -1 && dollarIndex < best) {
-    if (input.charCodeAt(dollarIndex + 1) === charCodes.leftCurlyBrace) {
-      return dollarIndex;
+  const inputLength = input.length;
+  for (let index = start; index < inputLength; index++) {
+    const code = input.charCodeAt(index);
+    if (
+      code === charCodes.graveAccent ||
+      code === charCodes.backslash ||
+      (code === charCodes.dollarSign && input.charCodeAt(index + 1) === charCodes.leftCurlyBrace)
+    ) {
+      return index;
     }
-    dollarIndex = input.indexOf("$", dollarIndex + 1);
   }
-  return best;
+  return inputLength;
 }
 
 // Skip to the end of the current word. Note that this is the same as the snippet at the end of
