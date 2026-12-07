@@ -1,0 +1,2 @@
+overrides:
+  eshost>socket.io: 4.7.0

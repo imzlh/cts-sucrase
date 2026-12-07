@@ -81,10 +81,5 @@
   },
   "engines": {
     "node": ">=16 || 14 >=14.17"
-  },
-  "pnpm": {
-    "overrides": {
-      "eshost>socket.io": "4.7.0"
-    }
   }
 }
