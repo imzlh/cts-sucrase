@@ -2,16 +2,12 @@ import {TokenType as tt} from "../parser/tokenizer/types";
 import type TokenProcessor from "../TokenProcessor";
 import {hasDeclarationName, type DeclarationInfo} from "./getDeclarationInfo";
 
-/**
- * Common method sharing code between CJS and ESM cases, since they're the same here.
- */
 export default function shouldElideDefaultExport(
   isTypeScriptTransformEnabled: boolean,
-  keepUnusedImports: boolean,
   tokens: TokenProcessor,
   declarationInfo: DeclarationInfo,
 ): boolean {
-  if (!isTypeScriptTransformEnabled || keepUnusedImports) {
+  if (!isTypeScriptTransformEnabled) {
     return false;
   }
   const tokenList = tokens.tokens;
@@ -35,7 +31,6 @@ export default function shouldElideDefaultExport(
   const exportedName = tokens.identifierNameForToken(identifierToken);
   return (
     hasDeclarationName(declarationInfo.typeDeclarations, exportedName) &&
-    !hasDeclarationName(declarationInfo.valueDeclarations, exportedName) &&
-    !hasDeclarationName(declarationInfo.exportedTypeNames, exportedName)
+    !hasDeclarationName(declarationInfo.valueDeclarations, exportedName)
   );
 }

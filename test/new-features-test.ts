@@ -151,11 +151,11 @@ describe("modern enum output", () => {
   });
 });
 
-describe("type export to undefined", () => {
-  it("transforms export interface to export const undefined", () => {
+describe("type export erasure", () => {
+  it("removes exported interfaces", () => {
     assertResult(
       `export interface IAction { type: string; }`,
-      `export const IAction = undefined;`,
+      ``,
     );
   });
 
@@ -166,10 +166,10 @@ describe("type export to undefined", () => {
     );
   });
 
-  it("transforms export type alias to export const undefined", () => {
+  it("removes exported type aliases", () => {
     assertResult(
       `export type ID = string | number;`,
-      `export const ID = undefined;`,
+      ``,
     );
   });
 
@@ -180,10 +180,10 @@ describe("type export to undefined", () => {
     );
   });
 
-  it("transforms export type with multiple names", () => {
+  it("removes type exports with multiple names", () => {
     assertResult(
       `export type { User, Admin };`,
-      `export const User = undefined;export const Admin = undefined;`,
+      ``,
     );
   });
 

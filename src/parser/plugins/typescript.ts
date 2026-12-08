@@ -33,9 +33,12 @@ import {
 } from "../traverser/expression";
 import {parseBindingIdentifier, parseBindingList, parseImportedIdentifier} from "../traverser/lval";
 import {
+  baseParseExportStar,
   baseParseMaybeDecoratorArguments,
   parseBlockBody,
   parseClass,
+  parseExportFrom,
+  parseExportSpecifiers,
   parseFunction,
   parseFunctionParams,
   parseStatement,
@@ -1695,11 +1698,17 @@ export function tsTryParseExport(): boolean {
   } else {
     if (isContextual(ContextualKeyword._type)) {
       const nextType = lookaheadType();
-      // export type {foo} from 'a';
-      // export type * from 'a';'
-      // export type * as ns from 'a';'
       if (nextType === tt.braceL || nextType === tt.star) {
+        const oldIsType = pushTypeContext(1);
         next();
+        if (match(tt.star)) {
+          baseParseExportStar();
+        } else {
+          parseExportSpecifiers();
+          parseExportFrom();
+        }
+        popTypeContext(oldIsType);
+        return true;
       }
     }
     return false;

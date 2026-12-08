@@ -84,140 +84,7 @@ export default class ESMImportTransformer extends Transformer {
     if (tokenType === tt._export && nextTokenType === tt.braceL) {
       return this.processNamedExports();
     }
-    if (
-      tokenType === tt._export &&
-      nextTokenType === tt.name &&
-      nextToken.contextualKeyword === ContextualKeyword._type
-    ) {
-      return this.processExportType();
-    }
-    // `export declare type Foo = ...`
-    if (
-      tokenType === tt._export &&
-      nextTokenType === tt._declare &&
-      thirdTokenType === tt.name &&
-      thirdToken.contextualKeyword === ContextualKeyword._type
-    ) {
-      return this.processExportType();
-    }
     return false;
-  }
-
-  private processExportType(): boolean {
-    // Peek whether this is `export declare type ...`
-    const tokenList = this.tokens.tokens;
-    const tokenIndex = this.tokens.currentIndex();
-    const hasDeclare =
-      tokenList[tokenIndex].type === tt._export &&
-      tokenList[tokenIndex + 1].type === tt._declare &&
-      tokenList[tokenIndex + 2].type === tt.name &&
-      tokenList[tokenIndex + 2].contextualKeyword === ContextualKeyword._type;
-    const thirdTokenOffset = hasDeclare ? 3 : 2;
-    const thirdToken = tokenList[tokenIndex + thirdTokenOffset];
-    if (!thirdToken) {
-      this.tokens.removeInitialToken();
-      while (!this.tokens.isAtEnd()) this.tokens.removeToken();
-      return true;
-    }
-    const isBraceL = thirdToken.type === tt.braceL;
-    const typeName = (!isBraceL && thirdToken.type === tt.name)
-      ? this.tokens.identifierNameForToken(thirdToken)
-      : null;
-
-    if (isBraceL) {
-      const isReExport = this.isExportTypeReExport(thirdTokenOffset);
-      const valueDeclarations = isReExport ? null : this.getDeclarationInfo().valueDeclarations;
-      let placeholderCode = "";
-      this.tokens.removeInitialToken(); // export
-      if (hasDeclare) this.tokens.removeToken(); // declare
-      this.tokens.removeToken();        // type
-      this.tokens.removeToken();        // {
-      const specifierInfo = makeSpecifierInfo();
-      while (!this.tokens.isAtEnd() && tokenList[this.tokens.currentIndex()].type !== tt.braceR) {
-        readImportExportSpecifierInfo(this.tokens, specifierInfo);
-        const rightName = specifierInfo.rightName;
-        if (!isReExport &&
-            valueDeclarations !== null &&
-            !specifierInfo.isType &&
-            rightName != null &&
-            !hasDeclarationName(valueDeclarations, rightName)) {
-          placeholderCode += `export const ${rightName} = undefined;`;
-        }
-        while (this.tokens.currentIndex() < specifierInfo.endIndex) {
-          this.tokens.removeToken();
-        }
-        if (tokenList[this.tokens.currentIndex()].type === tt.comma) this.tokens.removeToken();
-      }
-      if (!this.tokens.isAtEnd()) this.tokens.removeToken(); // }
-      const token = tokenList[this.tokens.currentIndex()];
-      const hasFrom = token.type === tt.name && token.contextualKeyword === ContextualKeyword._from;
-      if (hasFrom) {
-        this.tokens.removeToken(); // from
-        this.tokens.removeToken(); // 'module'
-        this.removeImportAttributes(); // BUG FIX: handle `with { ... }`
-      }
-      if (tokenList[this.tokens.currentIndex()].type === tt.semi) this.tokens.removeToken();
-      if (placeholderCode) {
-        this.tokens.appendCode(placeholderCode);
-      }
-    } else if (typeName) {
-      // `export [declare] type Foo = <type-expr>;`
-      // Use depth tracking to avoid stopping at semicolons inside type bodies.
-      this.tokens.removeInitialToken(); // export
-      if (hasDeclare) this.tokens.removeToken(); // declare
-      this.tokens.removeToken(); // type
-      this.tokens.removeToken(); // Foo
-      let depth = 0;
-      const tokenList = this.tokens.tokens;
-      while (!this.tokens.isAtEnd()) {
-        const token = tokenList[this.tokens.currentIndex()];
-        const tokenType = token.type;
-        if (tokenType === tt.braceL || tokenType === tt.dollarBraceL ||
-            tokenType === tt.parenL || tokenType === tt.bracketL) {
-          depth++;
-        } else if (tokenType === tt.braceR || tokenType === tt.parenR ||
-                   tokenType === tt.bracketR) {
-          depth--;
-        } else if (depth === 0 && !token.isType) {
-          if (tokenType === tt.semi) this.tokens.removeToken();
-          break;
-        }
-        this.tokens.removeToken();
-      }
-      if (!hasDeclarationName(this.getDeclarationInfo().valueDeclarations, typeName)) {
-        this.tokens.appendCode(`export const ${typeName} = undefined;`);
-      }
-    } else {
-      // `export [declare] type * [as Foo] from '...'` or unrecognized - erase
-      this.tokens.removeInitialToken(); // export
-      if (hasDeclare) this.tokens.removeToken(); // declare
-      this.tokens.removeToken(); // type
-      let depth = 0;
-      const tokenList = this.tokens.tokens;
-      while (!this.tokens.isAtEnd()) {
-        const token = tokenList[this.tokens.currentIndex()];
-        const tokenType = token.type;
-        if (tokenType === tt.braceL || tokenType === tt.dollarBraceL) depth++;
-        else if (tokenType === tt.braceR) { if (depth === 0) break; depth--; }
-        else if (depth === 0 && !token.isType) {
-          if (tokenType === tt.semi) this.tokens.removeToken();
-          break;
-        }
-        this.tokens.removeToken();
-      }
-    }
-    return true;
-  }
-
-  private isExportTypeReExport(braceTokenOffset: number): boolean {
-    const tokens = this.tokens.tokens;
-    let index = this.tokens.currentIndex() + braceTokenOffset + 1;
-    while (index < tokens.length && tokens[index].type !== tt.braceR) {
-      index++;
-    }
-    return index + 1 < tokens.length &&
-      tokens[index + 1].type === tt.name &&
-      tokens[index + 1].contextualKeyword === ContextualKeyword._from;
   }
 
   private processImportEquals(): boolean {
@@ -389,7 +256,6 @@ export default class ESMImportTransformer extends Transformer {
     if (
       shouldElideDefaultExport(
         this.isTypeScriptTransformEnabled,
-        this.keepUnusedImports,
         this.tokens,
         this.getDeclarationInfo(),
       )
@@ -453,15 +319,13 @@ export default class ESMImportTransformer extends Transformer {
     const declarationInfo = this.getDeclarationInfo();
     return (
       this.isTypeScriptTransformEnabled &&
-      !this.keepUnusedImports &&
       hasDeclarationName(declarationInfo.typeDeclarations, name) &&
-      !hasDeclarationName(declarationInfo.valueDeclarations, name) &&
-      !hasDeclarationName(declarationInfo.exportedTypeNames, name)
+      !hasDeclarationName(declarationInfo.valueDeclarations, name)
     );
   }
 
   private getDeclarationInfo(): DeclarationInfo {
-    if (!this.isTypeScriptTransformEnabled || this.keepUnusedImports) {
+    if (!this.isTypeScriptTransformEnabled) {
       return EMPTY_DECLARATION_INFO;
     }
     if (this.declarationInfo === null) {

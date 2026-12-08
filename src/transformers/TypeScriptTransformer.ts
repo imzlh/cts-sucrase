@@ -1,15 +1,8 @@
 import type {Token} from "../parser/tokenizer";
-import type {Options} from "../index";
 import {ContextualKeyword} from "../parser/tokenizer/keywords";
 import {TokenType as tt} from "../parser/tokenizer/types";
 import type TokenProcessor from "../TokenProcessor";
-import getDeclarationInfo, {hasDeclarationName, type DeclarationInfo} from "../util/getDeclarationInfo";
-import {
-  type ImportExportSpecifierInfo,
-  readImportExportSpecifierInfo,
-} from "../util/getImportExportSpecifierInfo";
 import isIdentifier from "../util/isIdentifier";
-import {removeMaybeImportAttributes} from "../util/removeMaybeImportAttributes";
 import type RootTransformer from "./RootTransformer";
 import Transformer from "./Transformer";
 
@@ -20,8 +13,6 @@ function enumLocalBinding(enumName: string, variableName: string | null): string
 }
 
 export default class TypeScriptTransformer extends Transformer {
-  private declarationInfo: DeclarationInfo | null = null;
-  private readonly emittedPlaceholders: Set<string> = new Set();
   private simpleEnumCode = "";
   private simpleEnumEndIndex = 0;
 
@@ -29,53 +20,8 @@ export default class TypeScriptTransformer extends Transformer {
     readonly rootTransformer: RootTransformer,
     readonly tokens: TokenProcessor,
     readonly isImportsTransformEnabled: boolean,
-    readonly options: Options,
   ) {
     super();
-  }
-
-  /**
-   * Decide whether a type-only export placeholder for `name` may be emitted,
-   * recording it as emitted when so.
-   *
-   * Two guards, both of which prevent generating code QuickJS rejects outright:
-   *
-   * 1. A real runtime value with this name wins. TS declaration merging lets
-   *    `export interface Foo {}` sit beside `export const Foo = 1;`, and the
-   *    value is the thing that must survive.
-   * 2. A name already stubbed must not be stubbed again. Declaration merging
-   *    also permits `export interface D {}` to appear twice in one file, but
-   *    two `export const D = undefined;` is a redeclaration SyntaxError that
-   *    fails the *entire module* at parse time — turning valid TypeScript that
-   *    Node accepts into a hard load error.
-   *
-   * Instances are per-file (RootTransformer builds a fresh
-   * TypeScriptTransformer per transform call), so this set does not leak
-   * across sources.
-   */
-  private shouldEmitPlaceholder(name: string): boolean {
-    if (hasDeclarationName(this.getDeclarationInfo().valueDeclarations, name)) {
-      return false;
-    }
-    if (this.emittedPlaceholders.has(name)) {
-      return false;
-    }
-    this.emittedPlaceholders.add(name);
-    return true;
-  }
-
-  /** Only emit a placeholder if no runtime value with this name already exists. */
-  private appendPlaceholder(name: string): void {
-    if (this.shouldEmitPlaceholder(name)) {
-      this.tokens.appendCode(`export const ${name} = undefined;`);
-    }
-  }
-
-  private getDeclarationInfo(): DeclarationInfo {
-    if (this.declarationInfo === null) {
-      this.declarationInfo = getDeclarationInfo(this.tokens);
-    }
-    return this.declarationInfo;
   }
 
   process(): boolean {
@@ -93,41 +39,6 @@ export default class TypeScriptTransformer extends Transformer {
       return true;
     }
 
-    // `export interface Foo` or `export declare interface Foo`
-    if (
-      tokenType === tt._export &&
-      nextTokenType === tt.name &&
-      nextToken.contextualKeyword === ContextualKeyword._interface
-    ) {
-      return this.processExportInterface();
-    }
-    if (
-      tokenType === tt._export &&
-      nextTokenType === tt._declare &&
-      thirdTokenType === tt.name &&
-      thirdToken.contextualKeyword === ContextualKeyword._interface
-    ) {
-      return this.processExportInterface(/* hasDeclare */ true);
-    }
-    // `export type Foo = ...` or `export declare type Foo = ...`
-    if (
-      tokenType === tt._export &&
-      nextTokenType === tt.name &&
-      nextToken.contextualKeyword === ContextualKeyword._type
-    ) {
-      return this.processExportType();
-    }
-    if (
-      tokenType === tt._export &&
-      nextTokenType === tt._declare &&
-      thirdTokenType === tt.name &&
-      thirdToken.contextualKeyword === ContextualKeyword._type
-    ) {
-      return this.processExportType(/* hasDeclare */ true);
-    }
-    if (tokenType === tt.name && token.contextualKeyword === ContextualKeyword._interface) {
-      return this.processInterface();
-    }
     if (
       (tokenType === tt.parenR && this.rootTransformer.processPossibleArrowParamEnd()) ||
       ((tokenType === tt._async ||
@@ -165,201 +76,6 @@ export default class TypeScriptTransformer extends Transformer {
   processExportEquals(): void {
     this.tokens.replaceToken("module.exports");
     this.tokens.copyExpectedToken(tt.eq);
-  }
-
-  processInterface(): boolean {
-    const tokenList = this.tokens.tokens;
-    this.tokens.removeInitialToken();
-    while (tokenList[this.tokens.currentIndex()].type !== tt.braceL) {
-      this.tokens.removeToken();
-    }
-    let braceDepth = 0;
-    while (true) {
-      const tokenType = tokenList[this.tokens.currentIndex()].type;
-      if (tokenType === tt.braceL) {
-        braceDepth++;
-        this.tokens.removeToken();
-      } else if (tokenType === tt.braceR) {
-        braceDepth--;
-        this.tokens.removeToken();
-        if (braceDepth === 0) {
-          break;
-        }
-      } else {
-        this.tokens.removeToken();
-      }
-    }
-    return true;
-  }
-
-  processExportInterface(hasDeclare: boolean = false): boolean {
-    // Offset: `export [declare] interface Name`
-    // hasDeclare=false: offsets 0=export, 1=interface, 2=Name
-    // hasDeclare=true:  offsets 0=export, 1=declare,   2=interface, 3=Name
-    const nameOffset = hasDeclare ? 3 : 2;
-    const tokenList = this.tokens.tokens;
-    const nameToken = tokenList[this.tokens.currentIndex() + nameOffset];
-    if (!nameToken || nameToken.type !== tt.name) {
-      // Malformed - just erase
-      this.tokens.removeInitialToken();
-      while (!this.tokens.isAtEnd()) {
-        this.tokens.removeToken();
-      }
-      return true;
-    }
-    const interfaceName = this.tokens.identifierNameForToken(nameToken);
-    // Remove: export, [declare,] interface, Name, optional generics/extends clause
-    this.tokens.removeInitialToken(); // export
-    if (hasDeclare) this.tokens.removeToken(); // declare
-    this.tokens.removeToken();        // interface
-    this.tokens.removeToken();        // Name
-    while (!this.tokens.isAtEnd() && tokenList[this.tokens.currentIndex()].type !== tt.braceL) {
-      this.tokens.removeToken();      // generics, extends, etc.
-    }
-    // Remove the body braces
-    let braceDepth = 0;
-    while (!this.tokens.isAtEnd()) {
-      const tokenType = tokenList[this.tokens.currentIndex()].type;
-      if (tokenType === tt.braceL) {
-        braceDepth++;
-        this.tokens.removeToken();
-      } else if (tokenType === tt.braceR) {
-        braceDepth--;
-        this.tokens.removeToken();
-        if (braceDepth === 0) break;
-      } else {
-        this.tokens.removeToken();
-      }
-    }
-    // Emit placeholder so the name is a real export binding at runtime
-    this.appendPlaceholder(interfaceName);
-    return true;
-  }
-
-  processExportType(hasDeclare: boolean = false): boolean {
-    // Offset: `export [declare] type <thirdToken>`
-    const thirdTokenOffset = hasDeclare ? 3 : 2;
-    const tokenList = this.tokens.tokens;
-    const thirdToken = tokenList[this.tokens.currentIndex() + thirdTokenOffset];
-    if (!thirdToken) {
-      this.tokens.removeInitialToken();
-      while (!this.tokens.isAtEnd()) this.tokens.removeToken();
-      return true;
-    }
-    const isBraceL = thirdToken.type === tt.braceL;
-    // Only extract typeName when the third token is an actual identifier (not `*`, `=`, etc.)
-    const typeName = (!isBraceL && thirdToken.type === tt.name)
-      ? this.tokens.identifierNameForToken(thirdToken)
-      : null;
-
-    if (isBraceL) {
-      // `export [declare] type { ... } [from '...']` - re-export or local type group
-      const isReExport = this.isExportTypeReExport(thirdTokenOffset);
-      let placeholderCode = "";
-      this.tokens.removeInitialToken(); // export
-      if (hasDeclare) this.tokens.removeToken(); // declare
-      this.tokens.removeToken();        // type
-      this.tokens.removeToken();        // {
-      const specifierInfo = makeSpecifierInfo();
-      while (!this.tokens.isAtEnd() && tokenList[this.tokens.currentIndex()].type !== tt.braceR) {
-        readImportExportSpecifierInfo(this.tokens, specifierInfo);
-        if (!isReExport &&
-            !specifierInfo.isType &&
-            specifierInfo.rightName &&
-            this.shouldEmitPlaceholder(specifierInfo.rightName)) {
-          placeholderCode += `export const ${specifierInfo.rightName} = undefined;`;
-        }
-        while (this.tokens.currentIndex() < specifierInfo.endIndex) {
-          this.tokens.removeToken();
-        }
-        if (tokenList[this.tokens.currentIndex()].type === tt.comma) this.tokens.removeToken();
-      }
-      if (!this.tokens.isAtEnd()) this.tokens.removeToken(); // }
-      const token = tokenList[this.tokens.currentIndex()];
-      const hasFrom = token.type === tt.name && token.contextualKeyword === ContextualKeyword._from;
-      if (hasFrom) {
-        this.tokens.removeToken(); // from
-        this.tokens.removeToken(); // 'module'
-        if (!this.options.preserveImportAttributes) {
-          removeMaybeImportAttributes(this.tokens);
-        }
-      }
-      if (tokenList[this.tokens.currentIndex()].type === tt.semi) this.tokens.removeToken();
-      if (placeholderCode) {
-        this.tokens.appendCode(placeholderCode);
-      }
-    } else if (typeName) {
-      // `export [declare] type Foo = <type-expr>;`
-      // Use brace-depth tracking so `{ a: string; b: number }` doesn't prematurely stop.
-      this.tokens.removeInitialToken(); // export
-      if (hasDeclare) this.tokens.removeToken(); // declare
-      this.tokens.removeToken(); // type
-      this.tokens.removeToken(); // Foo (name)
-      // Remove everything up to and including the terminating semicolon,
-      // tracking brace/bracket/paren depth so inner `;` are not mistaken for the end.
-      let depth = 0;
-      const tokenList = this.tokens.tokens;
-      while (!this.tokens.isAtEnd()) {
-        // Track all bracket-like pairs that can contain semicolons.
-        // `<>` for generics is intentionally excluded: no bare `;` inside `<>` in types
-        // that isn't already wrapped in `{}`. dollarBraceL (${ in template literal types)
-        // must be tracked because its closing `}` is tt.braceR.
-        const token = tokenList[this.tokens.currentIndex()];
-        const tokenType = token.type;
-        if (tokenType === tt.braceL || tokenType === tt.dollarBraceL ||
-            tokenType === tt.parenL || tokenType === tt.bracketL) {
-          depth++;
-        } else if (tokenType === tt.braceR || tokenType === tt.parenR ||
-                   tokenType === tt.bracketR) {
-          depth--;
-        } else if (depth === 0 && tokenType === tt.semi) {
-          // The `;` that terminates `export type Foo = <expr>;` is itself
-          // flagged isType by the tokenizer, so the `!token.isType` test below
-          // never fires on it: the loop removed the `;` and kept going, eating
-          // the FOLLOWING statement's tokens. That silently dropped the next
-          // type-only export's placeholder (`export type A = 1;` +
-          // `export interface B {}` emitted only A), and a dropped placeholder
-          // is an ESM link failure in any module that imports that name.
-          // Terminate on a depth-0 `;` regardless of isType.
-          this.tokens.removeToken();
-          break;
-        } else if (depth === 0 && !token.isType) {
-          break;
-        }
-        this.tokens.removeToken();
-      }
-      this.appendPlaceholder(typeName);
-    } else {
-      // `export [declare] type * [as Foo] from '...'` or other unrecognized form - just erase
-      this.tokens.removeInitialToken(); // export
-      if (hasDeclare) this.tokens.removeToken(); // declare
-      this.tokens.removeToken(); // type
-      let depth = 0;
-      const tokenList = this.tokens.tokens;
-      while (!this.tokens.isAtEnd()) {
-        const token = tokenList[this.tokens.currentIndex()];
-        const tokenType = token.type;
-        if (tokenType === tt.braceL || tokenType === tt.dollarBraceL) depth++;
-        else if (tokenType === tt.braceR) { if (depth === 0) break; depth--; }
-        else if (depth === 0 && !token.isType) {
-          if (tokenType === tt.semi) this.tokens.removeToken();
-          break;
-        }
-        this.tokens.removeToken();
-      }
-    }
-    return true;
-  }
-
-  private isExportTypeReExport(braceTokenOffset: number): boolean {
-    const tokens = this.tokens.tokens;
-    let index = this.tokens.currentIndex() + braceTokenOffset + 1;
-    while (index < tokens.length && tokens[index].type !== tt.braceR) {
-      index++;
-    }
-    return index + 1 < tokens.length &&
-      tokens[index + 1].type === tt.name &&
-      tokens[index + 1].contextualKeyword === ContextualKeyword._from;
   }
 
   processEnum(isExport: boolean = false): void {
@@ -663,10 +379,6 @@ export default class TypeScriptTransformer extends Transformer {
     }
     return Number(cleaned);
   }
-}
-
-function makeSpecifierInfo(): ImportExportSpecifierInfo {
-  return {isType: false, leftName: null, rightName: null, endIndex: 0};
 }
 
 interface EnumKeyInfo {

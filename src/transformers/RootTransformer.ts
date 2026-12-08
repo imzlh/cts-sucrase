@@ -146,7 +146,7 @@ export default class RootTransformer {
     }
 
     if (isTypeScriptTransformEnabled) {
-      const typeScriptTransformer = new TypeScriptTransformer(this, this.tokens, false, options);
+      const typeScriptTransformer = new TypeScriptTransformer(this, this.tokens, false);
       this.typeScriptTransformer = typeScriptTransformer;
     }
 

@@ -442,69 +442,87 @@ test('import elision ignores locally shadowed imported names', () => {
   assert.ok(code.includes('const Foo = 1'), code);
 });
 
-test('type-only export placeholders preserve local bindings without redeclarations', async () => {
+test('type-only exports erase while merged values and following statements survive', async () => {
   const cases = [
     {
       source: 'export interface D { a: number }\nexport interface D { b: string }\nexport const v = 1;\n',
-      names: ['D'],
-      absent: ['interface'],
+      values: {v: 1},
     },
     {
-      source: 'export type A = 1;\nexport interface B { x: 1 }\n',
-      names: ['A', 'B'],
+      source: 'export type A = { value: [number, { method(): void; }] };\nexport interface B { x: 1 }\nexport const v = 2;',
+      values: {v: 2},
     },
     {
-      source: 'export interface PeerCertificate { subject: string }\n',
-      names: ['PeerCertificate'],
+      source: 'export type T = `prefix${number}`\nexport declare type D = { x: number }\nexport declare interface I { value: D }\nexport const v = 3',
+      values: {v: 3},
     },
     {
-      source: 'export type OnlyAType = { x: number };\n',
-      names: ['OnlyAType'],
+      source: 'export interface OnlyType {}\nexport type Alias = OnlyType;\nexport { OnlyType, Alias as Renamed };\nexport default OnlyType;',
+      values: {},
     },
     {
-      source: 'export interface M { a: number }\nexport const M = 1;\n',
-      names: [],
-      retained: ['export const M = 1'],
+      source: 'interface M { a: number }\nconst M = 4;\nexport { M };\nexport default M;',
+      values: {M: 4, default: 4},
     },
     {
-      source: 'export type { R } from "./other";\nexport const v = 1;\n',
-      names: [],
+      source: 'export interface M { a: number }\nexport const M = 5;\nexport default M;',
+      values: {M: 5, default: 5},
     },
     {
       source: 'interface L { x: number }\nexport { type L };\nexport const v = 1;\n',
-      names: [],
+      values: {v: 1},
     },
     {
-      source: 'export const a = 1;\nexport function f() {}\nexport class C {}\n',
-      names: [],
+      source: 'export const a = 1;\nexport function f() { return 2; }\nexport class C {}\n',
+      names: ['C', 'a', 'f'],
+      values: {a: 1},
     },
     {
       source: 'interface Internal { x: number }\nexport const v = 1;\n',
-      names: [],
+      values: {v: 1},
     },
     {
-      source: 'export type { User, Admin };',
-      names: ['User', 'Admin'],
+      source: 'export type { User, Admin as Administrator };\nexport type {};\nexport const v = 6;',
+      values: {v: 6},
     },
     {
-      source: 'export type { User, Admin } from "./types";',
-      names: [],
-      absent: ['User', 'Admin', 'undefined'],
+      source: 'export type { User, Admin } from "./missing-types" with { type: "json" };\nexport type * from "./missing-types";\nexport type * as Namespace from "./missing-types"\nexport const v = 7;',
+      values: {v: 7},
     },
   ];
-  for (const {source, names, retained = [], absent = []} of cases) {
-    const outputs = [
-      narrow.api.transformCnoCode(source, 'exports.ts', true, false, 'h', 'Fragment'),
-      publicEntry.api.transformCnoCode(source, 'exports.ts', true, false, 'h', 'Fragment'),
-      publicEntry.api.transform(source, {transforms: ['typescript']}).code,
-    ];
-    for (const code of outputs) {
-      const placeholders = [...code.matchAll(/export const (\w+) = undefined;/g)].map(match => match[1]);
-      assert.deepEqual(placeholders, names, code);
-      for (const text of retained) assert.ok(code.includes(text), code);
-      for (const text of absent) assert.ok(!code.includes(text), code);
-      await import(`data:text/javascript,${encodeURIComponent(code)}`);
+  for (const {source, values, names = Object.keys(values).sort()} of cases) {
+    for (const keepUnusedImports of [false, true]) {
+      const outputs = [
+        narrow.api.transformCnoCode(source, 'exports.ts', true, false, 'h', 'Fragment', keepUnusedImports),
+        publicEntry.api.transformCnoCode(source, 'exports.ts', true, false, 'h', 'Fragment', keepUnusedImports),
+        publicEntry.api.transform(source, {transforms: ['typescript'], keepUnusedImports}).code,
+      ];
+      for (const code of outputs) {
+        const namespace = await import(`data:text/javascript,${encodeURIComponent(code)}`);
+        assert.deepEqual(Object.keys(namespace), names, code);
+        for (const [name, value] of Object.entries(values)) assert.equal(namespace[name], value, code);
+        if (namespace.f) assert.equal(namespace.f(), 2);
+        assert.doesNotMatch(code, /undefined|missing-types|interface|Namespace/);
+      }
     }
+  }
+});
+
+test('Flow type exports erase through the public transform without loading type dependencies', async () => {
+  const source = [
+    'export interface Shape { value: number }',
+    'export type Alias = { value: number };',
+    'export type { Shape };',
+    'export type { Missing } from "./missing-types";',
+    'export type * from "./missing-types";',
+    'export const value: number = 8;',
+  ].join('\n');
+  for (const keepUnusedImports of [false, true]) {
+    const {code} = publicEntry.api.transform(source, {transforms: ['flow'], keepUnusedImports});
+    const namespace = await import(`data:text/javascript,${encodeURIComponent(code)}`);
+    assert.deepEqual(Object.keys(namespace), ['value']);
+    assert.equal(namespace.value, 8);
+    assert.doesNotMatch(code, /undefined|missing-types|interface|Alias|Shape/);
   }
 });
 

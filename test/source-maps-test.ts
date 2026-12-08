@@ -25,6 +25,19 @@ function getMappings(sourceMap: any): Array<any> {
   return mappings;
 }
 
+function assertMapping(source: string, code: string, mappings: Array<any>, marker: string): void {
+  assert.ok(source.includes(marker));
+  assert.ok(code.includes(marker));
+  const originalLines = source.slice(0, source.indexOf(marker)).split("\n");
+  const generatedLines = code.slice(0, code.indexOf(marker)).split("\n");
+  assert.ok(mappings.some((mapping) =>
+    mapping.originalLine === originalLines.length &&
+    mapping.originalColumn === originalLines[originalLines.length - 1].length &&
+    mapping.generatedLine === generatedLines.length &&
+    mapping.generatedColumn === generatedLines[generatedLines.length - 1].length,
+  ));
+}
+
 describe("source maps", () => {
   describe("basic functionality", () => {
     it("generates source map for simple code", () => {
@@ -66,37 +79,43 @@ const y = 2;`;
   });
 
   describe("type export transform", () => {
-    it("generates source map for export interface transformation", () => {
-      const source = `export interface IAction { type: string; }`;
-      const {code, sourceMap} = getSourceMap(source);
+    it("maps values after erasing exported interfaces", () => {
+      const source = `export interface IAction { type: string; }
+export const value: number = 1;`;
+      const {code, sourceMap, mappings} = getSourceMap(source);
       
-      assert.ok(code.includes("export const IAction = undefined"));
+      assert.equal(code.trim(), "export const value = 1;");
       assert.equal(sourceMap.version, 3);
+      assertMapping(source, code, mappings, "= 1");
     });
 
-    it("generates source map for export type transformation", () => {
-      const source = `export type ID = string | number;`;
-      const {code, sourceMap} = getSourceMap(source);
+    it("maps values after erasing exported type aliases", () => {
+      const source = `export type ID = string | number;
+export const value: number = 2;`;
+      const {code, sourceMap, mappings} = getSourceMap(source);
       
-      assert.ok(code.includes("export const ID = undefined"));
+      assert.equal(code.trim(), "export const value = 2;");
       assert.equal(sourceMap.version, 3);
+      assertMapping(source, code, mappings, "= 2");
     });
 
-    it("handles export type with multiple names", () => {
-      const source = `export type { User, Admin };`;
-      const {code, sourceMap} = getSourceMap(source);
+    it("maps values after erasing type export groups", () => {
+      const source = `export type { User, Admin };
+export const value: number = 3;`;
+      const {code, sourceMap, mappings} = getSourceMap(source);
       
-      assert.ok(code.includes("export const User = undefined"));
-      assert.ok(code.includes("export const Admin = undefined"));
+      assert.equal(code.trim(), "export const value = 3;");
       assert.equal(sourceMap.version, 3);
+      assertMapping(source, code, mappings, "= 3");
     });
 
     it("removes export type from without error", () => {
       const source = `export type { User } from './types';`;
-      const {code, sourceMap} = getSourceMap(source);
+      const {code, sourceMap, mappings} = getSourceMap(source);
       
-      assert.ok(!code.includes("User"));
+      assert.equal(code.trim(), "");
       assert.equal(sourceMap.version, 3);
+      assert.deepEqual(mappings, []);
     });
   });
 
@@ -110,10 +129,11 @@ const x: number = 1;
       const {code, sourceMap, mappings} = getSourceMap(source);
       
       assert.ok(code.includes("using resource = getResource()"));
-      assert.ok(code.includes("export const IResult = undefined"));
+      assert.ok(!code.includes("IResult"));
       assert.ok(code.includes("const x = 1"));
       assert.equal(sourceMap.version, 3);
       assert.ok(mappings.length > 0);
+      assertMapping(source, code, mappings, "= 1");
     });
 
     it("preserves column information for simple transformations", () => {

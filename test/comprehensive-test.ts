@@ -24,9 +24,9 @@ const x: number = 1;
       const result = transform(source, {transforms: ["typescript"]});
       
       assert.ok(result.code.includes("using resource"));
-      assert.ok(result.code.includes("export const ID = undefined"));
+      assert.ok(!result.code.includes("ID"));
       assert.ok(result.code.includes("const x = 1"));
-      assert.ok(result.code.includes("const IUser = undefined"));
+      assert.ok(!result.code.includes("IUser"));
     });
 
     it("handles multiple type exports correctly", () => {
@@ -36,9 +36,7 @@ export type Admin = User & { role: string };
 `;
       const result = transform(source, {transforms: ["typescript"]});
       
-      assert.ok(result.code.includes("export const User = undefined"));
-      assert.ok(result.code.includes("export const Admin = undefined"));
-      assert.ok(!result.code.includes("type"));
+      assert.equal(result.code.trim(), "");
     });
 
     it("handles mixed export types", () => {
@@ -49,9 +47,7 @@ export const value = 1;
 `;
       const result = transform(source, {transforms: ["typescript"]});
       
-      assert.ok(result.code.includes("export const IAction = undefined"));
-      assert.ok(result.code.includes("export const ID = undefined"));
-      assert.ok(result.code.includes("export const value = 1"));
+      assert.equal(result.code.trim(), "export const value = 1;");
     });
   });
 
@@ -103,9 +99,9 @@ async function getUser(req: Request, res: Response) {
 `;
       const result = transform(source, {transforms: ["typescript"]});
       
-      assert.ok(result.code.includes("export const"));
-      assert.ok(result.code.includes("User = undefined"));
-      assert.ok(result.code.includes("UserResponse = undefined"));
+      assert.ok(!result.code.includes("export const"));
+      assert.ok(!result.code.includes("UserResponse"));
+      assert.ok(result.code.includes("async function getUser(req, res)"));
       assert.ok(result.code.includes("await using db = await connectDB()"));
       assert.ok(!result.code.includes("interface"));
       assert.ok(!result.code.includes("type"));
