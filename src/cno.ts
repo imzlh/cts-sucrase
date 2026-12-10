@@ -1,6 +1,7 @@
 import {getSucraseContext, type TransformFeatureFlags} from "./context";
 import type {TransformResult} from "./index";
 import type {Options} from "./Options";
+import type {File} from "./parser";
 import RootTransformer from "./transformers/RootTransformer";
 
 const CNO_TS_FLAGS: TransformFeatureFlags = {
@@ -61,6 +62,7 @@ export function transformCnoCode(
   jsxFragmentPragma: string,
   keepUnusedImports = false,
   preserveDecorators = false,
+  parsedFile?: File,
 ): string {
   const flags = isTypeScriptEnabled
     ? isJSXEnabled ? CNO_TSX_FLAGS : CNO_TS_FLAGS
@@ -72,7 +74,7 @@ export function transformCnoCode(
   options.keepUnusedImports = keepUnusedImports ? true : undefined;
   options.preserveImportAttributes = true;
   try {
-    const sucraseContext = getSucraseContext(code, options, flags);
+    const sucraseContext = getSucraseContext(code, options, flags, parsedFile);
     const transformer = new RootTransformer(sucraseContext, flags, options, preserveDecorators);
     return transformer.transform().code;
   } catch (e: any) {

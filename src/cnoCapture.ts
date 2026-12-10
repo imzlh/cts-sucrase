@@ -1,6 +1,7 @@
 import computeSourceMap, {type RawSourceMap} from "./computeSourceMap";
 import {getSucraseContext} from "./context";
 import type {Options} from "./Options";
+import type {File} from "./parser";
 import RootTransformer from "./transformers/RootTransformer";
 
 export interface CnoCaptureResult {
@@ -18,6 +19,7 @@ export function transformCnoCapture(
   compiledFilename: string,
   keepUnusedImports = false,
   preserveDecorators = false,
+  parsedFile?: File,
 ): CnoCaptureResult {
   const flags = {isTypeScriptEnabled, isJSXEnabled, isFlowEnabled: false};
   const options: Options = {
@@ -33,7 +35,7 @@ export function transformCnoCapture(
   };
 
   try {
-    const sucraseContext = getSucraseContext(code, options, flags);
+    const sucraseContext = getSucraseContext(code, options, flags, parsedFile);
     const transformerResult = new RootTransformer(
       sucraseContext,
       flags,

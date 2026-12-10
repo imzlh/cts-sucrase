@@ -2,7 +2,7 @@ import {HelperManager} from "./HelperManager";
 import identifyShadowedGlobals from "./identifyShadowedGlobals";
 import NameManager from "./NameManager";
 import type {Options} from "./Options";
-import {parse} from "./parser";
+import {parse, type File} from "./parser";
 import type {DecoratedClass} from "./parser/decorators";
 import type {ExpressionOwner} from "./parser/expressionOwners";
 import type {Scope} from "./parser/tokenizer/state";
@@ -29,9 +29,10 @@ export function getSucraseContext(
   code: string,
   options: Options,
   flags: TransformFeatureFlags,
+  parsedFile?: File,
 ): SucraseContext {
   const {isJSXEnabled, isTypeScriptEnabled, isFlowEnabled} = flags;
-  const file = parse(code, isJSXEnabled, isTypeScriptEnabled, isFlowEnabled);
+  const file = parsedFile ?? parse(code, isJSXEnabled, isTypeScriptEnabled, isFlowEnabled);
   const tokens = file.tokens;
   const scopes = file.scopes;
   const decoratedClasses = file.decoratedClasses;
