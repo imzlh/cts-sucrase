@@ -20,12 +20,17 @@ export function transformCnoCapture(
   keepUnusedImports = false,
   preserveDecorators = false,
   parsedFile?: File,
+  jsxRuntime: "classic" | "automatic" = "classic",
+  production = false,
+  jsxImportSource?: string,
 ): CnoCaptureResult {
   const flags = {isTypeScriptEnabled, isJSXEnabled, isFlowEnabled: false};
   const options: Options = {
     transforms: [],
     disableESTransforms: true,
-    production: false,
+    production,
+    jsxRuntime,
+    jsxImportSource,
     jsxPragma,
     jsxFragmentPragma,
     keepUnusedImports: keepUnusedImports ? true : undefined,

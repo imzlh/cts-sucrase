@@ -63,6 +63,9 @@ export function transformCnoCode(
   keepUnusedImports = false,
   preserveDecorators = false,
   parsedFile?: File,
+  jsxRuntime: "classic" | "automatic" = "classic",
+  production = false,
+  jsxImportSource?: string,
 ): string {
   const flags = isTypeScriptEnabled
     ? isJSXEnabled ? CNO_TSX_FLAGS : CNO_TS_FLAGS
@@ -71,6 +74,9 @@ export function transformCnoCode(
   options.filePath = filePath;
   options.jsxPragma = jsxPragma;
   options.jsxFragmentPragma = jsxFragmentPragma;
+  options.jsxRuntime = jsxRuntime;
+  options.production = production;
+  options.jsxImportSource = jsxImportSource;
   options.keepUnusedImports = keepUnusedImports ? true : undefined;
   options.preserveImportAttributes = true;
   try {
